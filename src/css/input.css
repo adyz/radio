@@ -113,7 +113,7 @@
     translate: 0 -7px;
   }
 
-  #trackSearch svg {
+  #trackSearch svg, #trackSource svg {
     fill: none;
     stroke: currentColor;
     stroke-width: 1.7;
@@ -127,6 +127,11 @@
 
   main:has(.selector-panel:not(.hidden)) #nowPlayingTrack {
     visibility: hidden;
+  }
+
+  #trackSource[data-source="radio"] [data-shazam],
+  #trackSource[data-source="shazam"] [data-radio] {
+    display: none;
   }
 
   #songSummary {

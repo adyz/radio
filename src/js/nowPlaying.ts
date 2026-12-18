@@ -1,14 +1,19 @@
 import stations from '../stations.json';
 import { el, radioSelect } from './dom';
-  import { updatePlayingTrack } from './mediaSession';
+import { updatePlayingTrack } from './mediaSession';
 import type { RadioState } from './radioCore';
-import { parseStreamTitle, type RadioTrack } from './radioTrack';
+import { parseStreamTitle, track, type RadioTrack } from './radioTrack';
 import { initSelector } from './selector';
 import { populateSongSearch } from './songSearch';
+import { getRecognition, saveRecognition } from './storage';
 
 const label = el('nowPlayingTrack');
 const title = el('trackTitle');
 const artist = el('trackArtist');
+const trackSource = el('trackSource');
+const recognitionInterval = 15_000;
+let recognition: AbortController | undefined;
+let nextLookup: number | undefined;
 let playingId: string | undefined;
 let events: EventSource | undefined;
 let timer: number | undefined;
@@ -60,18 +65,79 @@ function fitLines() {
   title.toggleAttribute('data-clipped', title.scrollWidth > title.clientWidth);
 }
 
-function render(songTitle = '', songArtist = '') {
-  if (songTitle === title.textContent && songArtist === artist.textContent) return;
+function display(songTitle = '', songArtist = '', source: 'radio' | 'shazam' = 'radio') {
+  if (songTitle === title.textContent && songArtist === artist.textContent && source === trackSource.dataset.source) return;
   label.hidden = !songTitle || !songArtist;
   title.textContent = songTitle;
   artist.textContent = songArtist;
+  trackSource.dataset.source = source;
+  trackSource.title = source === 'shazam' ? 'Piesă identificată cu Shazam' : 'Titlu transmis de post';
+  trackSource.setAttribute('aria-label', trackSource.title);
   if (playingId) updatePlayingTrack(songTitle, songArtist);
   fitLines();
 }
 
+function resetRecognition() {
+  window.clearTimeout(nextLookup);
+  recognition?.abort();
+  recognition = undefined;
+}
+
+function render(songTitle = '', songArtist = '') {
+  if (!playingId || !navigator.onLine || (songTitle && songArtist)) {
+    if (playingId && songTitle && songArtist) saveRecognition(playingId, null);
+    resetRecognition();
+    return display(songTitle, songArtist);
+  }
+  // Empty ICY blocks and SSE reconnects must not restart the timer or erase a match.
+  if (recognition) return;
+  const station = stations[radioSelect.selectedIndex];
+  const cached = getRecognition(station, recognitionInterval);
+  if (cached) display(cached.song.title, cached.song.artist, 'shazam');
+  else display();
+  const controller = new AbortController();
+  recognition = controller;
+
+  async function lookup() {
+    const started = performance.now();
+    let song: RadioTrack | null = null;
+    let retryAfter = 0;
+    let pending = false;
+    try {
+      const response = await fetch('/api/identify?station=' + encodeURIComponent(station.id), {
+        method: 'POST', headers: { 'X-Coji-Action': 'identify' },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
+      });
+      pending = response.status === 202;
+      retryAfter = Number(response.headers.get('Retry-After')) * 1000;
+      if (response.status === 429 && !retryAfter) retryAfter = 30_000;
+      if (response.ok && !pending) {
+        const data = await response.json();
+        song = track(station, data?.artist, data?.title);
+      }
+    } catch {
+      // Recognition is optional. Playback continues even if the request times out.
+    }
+    if (controller.signal.aborted) return;
+    // Count sample time towards the interval. A shared lookup may already be partway through it.
+    const delay = Math.max(1000, retryAfter || recognitionInterval - (performance.now() - started));
+    if (!pending) {
+      saveRecognition(station.id, song, delay);
+      if (song) display(song.title, song.artist, 'shazam');
+      else display();
+    }
+    nextLookup = window.setTimeout(lookup, delay);
+  }
+
+  // Only wait for the first metadata block when there is no fresh match to resume.
+  nextLookup = window.setTimeout(lookup, cached?.remaining ?? 5000);
+}
+
 initSelector(el('songSearch'), [label], () => {
   if (playingId && title.textContent && artist.textContent) {
-    void populateSongSearch(playingId, { title: title.textContent, artist: artist.textContent });
+    // The station's artwork feed has no entry for a song identified by Shazam.
+    const station = trackSource.dataset.source === 'shazam' ? undefined : playingId;
+    void populateSongSearch(station, { title: title.textContent, artist: artist.textContent });
     return el('searchSpotify');
   }
 });
@@ -128,6 +194,7 @@ export function updateNowPlaying(state: RadioState) {
   if (state === 'idle') retryStation = undefined;
   const id = state === 'playing' ? stations[radioSelect.selectedIndex].id : undefined;
   if (id === playingId) return;
+  resetRecognition();
   playingId = id;
   sync();
 }

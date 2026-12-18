@@ -38,9 +38,9 @@ type StoreTrack = {
   collectionId: number; trackId: number; artworkUrl100: string;
 };
 
-async function findCover(station: string, song: RadioTrack): Promise<Artwork | undefined> {
+async function findCover(station: string | undefined, song: RadioTrack): Promise<Artwork | undefined> {
   const options = { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(5000) } as const;
-  const feed = artworkFeeds[station];
+  const feed = station && artworkFeeds[station];
   if (feed) {
     const response = await fetch(feed, options);
     if (!response.ok) return;
@@ -80,7 +80,7 @@ async function findCover(station: string, song: RadioTrack): Promise<Artwork | u
 let lastSearch: { id: string; result: Promise<Artwork | undefined>; time: number } | undefined;
 let nextCatalogLookup = 0;
 
-export async function populateSongSearch(station: string, song: RadioTrack) {
+export async function populateSongSearch(station: string | undefined, song: RadioTrack) {
   // Keep the selected song even if the radio advances while the panel is open.
   title.textContent = song.title;
   artist.textContent = song.artist;
@@ -105,7 +105,7 @@ export async function populateSongSearch(station: string, song: RadioTrack) {
   const time = Date.now();
   const id = JSON.stringify([station, song.artist, song.title]);
   if (!lastSearch || lastSearch.id !== id || time - lastSearch.time > 60_000) {
-    if (!artworkFeeds[station]) {
+    if (!station || !artworkFeeds[station]) {
       if (time < nextCatalogLookup) return;
       nextCatalogLookup = time + 3000; // Apple allows approximately 20 searches per minute.
     }
