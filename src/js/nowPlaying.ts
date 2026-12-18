@@ -1,5 +1,6 @@
 import stations from '../stations.json';
 import { el, radioSelect } from './dom';
+  import { updatePlayingTrack } from './mediaSession';
 import type { RadioState } from './radioCore';
 import { parseStreamTitle, type RadioTrack } from './radioTrack';
 import { initSelector } from './selector';
@@ -64,11 +65,7 @@ function render(songTitle = '', songArtist = '') {
   label.hidden = !songTitle || !songArtist;
   title.textContent = songTitle;
   artist.textContent = songArtist;
-  // Loading, pause and error titles belong to the playback state in mediaSession.
-  if (playingId) {
-    const station = stations[radioSelect.selectedIndex].name;
-    document.title = label.hidden ? station : `${station} | ${songArtist} – ${songTitle}`;
-  }
+  if (playingId) updatePlayingTrack(songTitle, songArtist);
   fitLines();
 }
 
@@ -119,8 +116,6 @@ function sync() {
   events = undefined;
   if (!playingId || !navigator.onLine) return render();
   if (streamSong !== undefined) return render(streamSong?.title, streamSong?.artist);
-  // Direct ICY keeps updating the tab. For SSE, keep the last song while disconnected.
-  if (document.hidden) return;
   render();
   const id = playingId;
   if (channel) timer = window.setTimeout(() => listen(id), 750);
@@ -137,7 +132,6 @@ export function updateNowPlaying(state: RadioState) {
   sync();
 }
 
-document.addEventListener('visibilitychange', sync);
 window.addEventListener('offline', sync);
 window.addEventListener('online', sync);
 window.addEventListener('resize', fitLines);

@@ -91,6 +91,15 @@ function reassertPlaybackState() {
 loadingNoise.addEventListener('pause', reassertPlaybackState);
 errorNoise.addEventListener('pause', reassertPlaybackState);
 
+// Song changes leave the station title, artwork and playback controls in place.
+export function updatePlayingTrack(songTitle: string, songArtist: string) {
+  const station = radioSelect.options[radioSelect.selectedIndex].text;
+  const hasTrack = songTitle && songArtist;
+  document.title = hasTrack ? `${station} | ${songArtist} – ${songTitle}` : station;
+  const metadata = navigator.mediaSession?.metadata;
+  if (metadata) metadata.artist = hasTrack ? `${songTitle} – ${songArtist}` : LABELS.appName;
+}
+
 export const updateMediaSession = (newState: RadioState) => {
   const title = radioSelect.options[radioSelect.selectedIndex].text;
   const isIdle = newState === 'idle';
@@ -104,7 +113,7 @@ export const updateMediaSession = (newState: RadioState) => {
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: isLoading ? `${LABELS.loading}${title}` : hasError ? `${LABELS.error} la încărcarea ${title}` : isIdle ? idleText : title,
-      artist: `${LABELS.appName}${isIdle && !hasRestoredStation ? '' : ` | ${title}`}`,
+      artist: LABELS.appName,
       artwork: [{ src: cloudinaryImageUrl(displayText, isLive) }]
     });
 

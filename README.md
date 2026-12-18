@@ -38,17 +38,24 @@ pauză, la schimbarea postului sau când postul nu anunță o piesă. Sunt folos
 doar datele postului, fără microfon.
 
 Titlul filei urmează formatul **Kiss FM | Coldplay – Yellow**. Când lipsesc
-datele piesei sau redarea e pe pauză, rămâne numele postului. În fundal,
-metadatele ICY citite direct din audio actualizează în continuare titlul.
-Pentru SSE, fila păstrează ultima piesă cunoscută până la revenire.
+datele piesei sau redarea e pe pauză, rămâne numele postului. Titlul se
+actualizează și când lucrezi în altă filă, atât prin ICY, cât și prin SSE.
+
+În comenzile media ale sistemului, primul rând păstrează numele postului
+(**Kiss FM**), iar al doilea arată piesa și artistul (**Yellow – Coldplay**).
+La pauză sau când lipsesc datele piesei, al doilea rând revine la
+**Coji Radio Player**.
 
 - **Kiss FM, Magic FM și Rock FM** permit citirea ICY în browser. Când service
   worker-ul controlează pagina, acesta cere metadatele pe conexiunea audio,
   separă blocurile ICY înainte de decodare și trimite titlurile către pagina
   care a pornit fluxul. Dacă citirea directă e indisponibilă, playerul redă
   fluxul obișnuit și primește titlurile prin SSE.
-- **SSE** folosește un singur `EventSource` pentru postul ascultat, cât pagina
-  este vizibilă și online. Browserul se abonează la `/api/now-playing?station=…`.
+- **SSE** folosește un singur `EventSource` pentru postul ascultat pe durata
+  redării online. Schimbarea filei păstrează conexiunea, iar pauza, oprirea,
+  schimbarea postului sau pierderea rețelei o închid. Timpul de ascultare în
+  fundal consumă și el din cota Vercel pentru SSE.
+  Browserul se abonează la `/api/now-playing?station=…`.
   La conectare primește starea curentă, apoi doar schimbările de piesă. Un GET
   obișnuit, fără `Accept: text/event-stream`, returnează un singur JSON sau `null`.
 - **Serverul** acceptă doar ID-uri din [catalog](src/stations.json). Ascultătorii
