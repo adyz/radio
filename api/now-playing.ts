@@ -19,9 +19,6 @@ export default async function nowPlaying(req: IncomingMessage, res: ServerRespon
   const live = req.headers.accept?.includes('text/event-stream');
   res.setHeader('Content-Type', live ? 'text/event-stream; charset=utf-8' : 'application/json; charset=utf-8');
   if (live) res.write('retry: 3000\n\n');
-  if (live && station.id === 'radio-pro-b-romania' && process.env.AUDIOTAG_API_KEY?.trim()) {
-    res.write('event: recognition\ndata: enabled\n\n');
-  }
 
   // Finish before the 300s Hobby limit. EventSource reconnects on EOF.
   let unsubscribe: (() => void) | undefined;

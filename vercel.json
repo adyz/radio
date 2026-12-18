@@ -1,8 +1,8 @@
 {
   "fluid": true,
   "functions": {
-    "api/identify-pro-b.ts": {
-      "supportsCancellation": true
+    "api/identify-pro-b.py": {
+      "maxDuration": 30
     },
     "api/now-playing.ts": {
       "supportsCancellation": true

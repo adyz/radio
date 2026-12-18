@@ -34,8 +34,8 @@ index.html               ← UI (butoane, poster, selector)
 ## Cine cântă?
 
 Artistul apare deasupra titlului în timpul redării. Zona se golește la
-pauză, la schimbarea postului sau când postul nu anunță o piesă. Sunt folosite
-doar datele postului, fără microfon.
+pauză, la schimbarea postului sau când postul nu anunță o piesă. Playerul folosește
+datele postului și permite identificarea la cerere pe Pro-B, fără microfon.
 
 Titlul filei urmează formatul **Kiss FM | Coldplay – Yellow**. Când lipsesc
 datele piesei sau redarea e pe pauză, rămâne numele postului. Titlul se
@@ -79,25 +79,39 @@ inclusiv între două schimbări de piesă.
 ### Ce piesă e? · Radio Pro-B
 
 Pro-B transmite adesea doar `www.radioprob.ro` ca [titlu curent](https://live.radioprob.ro/8888/currentsong?sid=1).
-Când lipsesc datele piesei și AudioTag e configurat, apasă **Ce piesă e?**.
-Rezultatul apare timp de un minut în player, în titlul filei și în comenzile
-media. Poți deschide și meniul **Salvează pe**. Dacă postul anunță între timp
-o piesă, informația lui are prioritate. Playerul continuă să redea muzica
-și când identificarea nu găsește nimic.
+Când postul nu anunță piesa, poți apăsa **Ce piesă e?**. O potrivire apare
+timp de un minut în player, în titlul filei și în comenzile media. Meniul
+**Salvează pe** funcționează ca la celelalte posturi. Dacă Pro-B anunță între
+timp o piesă, datele lui au prioritate. Pauza și schimbarea postului anulează
+cererea în browser. Funcția Python poate termina operația deja începută.
 
-Pentru activare, generează o cheie în [AudioTag → API keys](https://user.audiotag.info/).
-Setează `AUDIOTAG_API_KEY` în fișierul local `.env` din rădăcina proiectului
-și repornește Vite. Pe Vercel, adaugă aceeași variabilă în **Settings → Environment
-Variables** pentru mediile dorite și refă deploy-ul. Cheia rămâne pe server.
-În lipsa ei, butonul rămâne ascuns.
+Doar apăsarea butonului declanșează `POST /api/identify-pro-b`.
+[Funcția Python](api/identify-pro-b.py) citește aproximativ 12 secunde de MP3
+din fluxul Pro-B din catalog. [ShazamIO](https://github.com/shazamio/ShazamIO)
+calculează amprenta audio și o trimite către Shazam. Browserul nu trimite
+fișiere sau URL-uri. Ascultarea, reconectarea SSE și expirarea rezultatului
+nu declanșează identificări. Nu există reîncercări automate.
 
-Doar la apăsare, [serverul](api/identify-pro-b.ts) verifică soldul gratuit,
-citește aproximativ 10 secunde de MP3 direct de la Pro-B și trimite fragmentul
-la [AudioTag](https://audiotag.info/apisection). Browserul nu folosește
-microfonul. Dacă mai sunt sub 10 secunde gratuite, serverul oprește cererea
-înainte de captură. Cota este comună tuturor ascultătorilor care folosesc
-aceeași cheie. Cererile primite pe aceeași instanță în 30 de secunde reutilizează
-aceeași identificare. Instanțele diferite verifică soldul independent.
+Pe același proces Python, cererile simultane împart identificarea. Rezultatul
+poate fi refolosit până la 30 de secunde de la începutul capturii. Alte
+instanțe pot face cereri independente. ShazamIO este un client neoficial,
+fără cheie API. Accesul poate fi limitat sau întrerupt. Vezi
+[termenii Apple, secțiunea F](https://www.apple.com/legal/internet-services/itunes/ro/terms.html).
+O eroare sau o piesă nerecunoscută lasă redarea să continue.
+
+Vercel instalează dependențele din [requirements.txt](requirements.txt).
+Pentru identificări reale în dezvoltare, pornește funcția într-un terminal
+separat de Vite, cu Python 3.12 sau mai nou.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m unittest discover -s server
+.venv/bin/python api/identify-pro-b.py
+```
+
+Local, Vite redirecționează doar ruta de identificare la `127.0.0.1:8765`.
+Testele Python și Playwright simulează răspunsurile serviciului.
 
 ### Caută piesa
 
@@ -347,6 +361,6 @@ npm run build     # build → dist/
 
 ## CI
 
-GitHub Actions rulează pe pull request-uri și pe push în `main`. Workflow-ul verifică unit tests cu coverage, build-ul și testele e2e în Chromium.
+GitHub Actions rulează pe pull request-uri și pe push în `main`. Workflow-ul verifică testele Python, testele Vitest cu coverage, build-ul și testele e2e în Chromium.
 
 La final, job-ul scrie un summary cu statusul fiecărui pas: câte unit/e2e tests au trecut, coverage-ul Vitest și detalii despre testele care au picat. Pe pull request-uri, același summary este postat și actualizat ca un comentariu sticky, similar cu mesajul Vercel. Fișierele generate pentru summary (`reports/`) și raportul local de coverage (`coverage/`) sunt artefacte temporare și sunt ignorate de git.

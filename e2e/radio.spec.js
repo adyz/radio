@@ -460,7 +460,7 @@ test.describe('Radio Player E2E', () => {
     await mockStreams(page);
     await page.route('**/api/now-playing?station=radio-pro-b-romania', route => route.fulfill({
       contentType: 'text/event-stream',
-      body: 'retry: 120000\nevent: recognition\ndata: enabled\n\ndata: null\n\n',
+      body: 'retry: 120000\ndata: null\n\n',
     }));
     let attempts = 0;
     await page.route('**/api/identify-pro-b', route => {
@@ -502,11 +502,12 @@ test.describe('Radio Player E2E', () => {
     await page.clock.install();
     await mockStreams(page);
     await page.route('**/api/now-playing?station=radio-pro-b-romania', route => route.fulfill({
-      contentType: 'text/event-stream', body: 'retry: 120000\nevent: recognition\ndata: enabled\n\n',
+      contentType: 'text/event-stream', body: 'retry: 120000\ndata: null\n\n',
     }));
     let attempts = 0;
     await page.route('**/api/identify-pro-b', route => {
       if (++attempts === 1) return route.fulfill({ contentType: 'application/json', body: 'null' });
+      if (attempts === 2) return route.fulfill({ status: 429 });
     });
     await page.goto('/');
     await page.locator('#player').evaluate(audio => { audio.loop = true; });
@@ -518,6 +519,11 @@ test.describe('Radio Player E2E', () => {
     await expect(page.getByText('Piesă nerecunoscută')).toBeVisible();
     await expect(c.pauseButton).toBeVisible();
     await page.clock.fastForward(5001);
+    await button.click();
+    await expect(page.getByText('Încearcă din nou mai târziu')).toBeVisible();
+    await page.clock.fastForward(30_001);
+    await expect(button).toBeEnabled();
+    expect(attempts).toBe(2);
     const cancelled = page.waitForEvent('requestfailed', r => r.url().endsWith('/api/identify-pro-b'));
     await button.click();
     await expect(page.getByRole('button', { name: 'Identific piesa…' })).toBeDisabled();
@@ -525,7 +531,7 @@ test.describe('Radio Player E2E', () => {
     await cancelled;
     await expect(page).toHaveTitle('Radio România Muzical');
     await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
-    expect(attempts).toBe(2);
+    expect(attempts).toBe(3);
   });
 
   test('reads ICY music and audio from one request without an API connection', async ({ page }) => {

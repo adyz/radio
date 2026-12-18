@@ -2,7 +2,7 @@ import stations from '../stations.json';
 import { el, radioSelect } from './dom';
 import { updatePlayingTrack } from './mediaSession';
 import type { RadioState } from './radioCore';
-import { parseStreamTitle, type RadioTrack } from './radioTrack';
+import { parseStreamTitle, track, type RadioTrack } from './radioTrack';
 import { initSelector } from './selector';
 import { populateSongSearch } from './songSearch';
 
@@ -12,7 +12,7 @@ const artist = el('trackArtist');
 const identify = el<HTMLButtonElement>('identifySong');
 const prompt = identify.querySelector('span')!;
 const initialPrompt = prompt.textContent;
-let canIdentify = false;
+const proB = stations.find(station => station.id === 'radio-pro-b-romania')!;
 let recognition: AbortController | undefined;
 let expiry: number | undefined;
 let playingId: string | undefined;
@@ -67,7 +67,7 @@ function fitLines() {
 }
 
 function display(songTitle = '', songArtist = '') {
-  identify.hidden = !canIdentify || !!(songTitle && songArtist);
+  identify.hidden = playingId !== proB.id || !navigator.onLine || !!(songTitle && songArtist);
   if (songTitle === title.textContent && songArtist === artist.textContent) return;
   label.hidden = !songTitle || !songArtist;
   title.textContent = songTitle;
@@ -93,7 +93,7 @@ function render(songTitle = '', songArtist = '') {
 }
 
 identify.addEventListener('click', async () => {
-  if (!canIdentify || !label.hidden || recognition) return;
+  if (identify.hidden || recognition) return;
   const request = new AbortController();
   recognition = request;
   identify.disabled = true;
@@ -103,9 +103,10 @@ identify.addEventListener('click', async () => {
       method: 'POST', headers: { 'X-Coji-Action': 'identify' },
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]),
     });
-    const song = response.ok ? await response.json() : null;
+    const data = response.ok ? await response.json() : null;
     if (recognition !== request) return;
-    if (song?.artist && song?.title) {
+    const song = track(proB, data?.artist, data?.title);
+    if (song) {
       display(song.title, song.artist);
       expiry = window.setTimeout(() => {
         resetRecognition();
@@ -113,7 +114,7 @@ identify.addEventListener('click', async () => {
       }, 60_000);
       return;
     }
-    prompt.textContent = response.status === 429 ? 'Limită lunară atinsă'
+    prompt.textContent = response.status === 429 ? 'Încearcă din nou mai târziu'
       : response.ok ? 'Piesă nerecunoscută' : 'Identificare indisponibilă';
   } catch {
     if (recognition !== request) return;
@@ -134,13 +135,6 @@ function listen(id: string) {
   if (!('EventSource' in window)) return;
   const source = new EventSource('/api/now-playing?station=' + encodeURIComponent(id));
   events = source;
-  if (id === 'radio-pro-b-romania') {
-    source.addEventListener('recognition', () => {
-      if (events !== source) return;
-      canIdentify = true;
-      identify.hidden = !label.hidden;
-    });
-  }
   source.onmessage = event => {
     if (events !== source) return;
     window.clearTimeout(timer);
@@ -174,7 +168,6 @@ function sync() {
   window.clearTimeout(timer);
   events?.close();
   events = undefined;
-  canIdentify = false;
   resetRecognition();
   if (!playingId || !navigator.onLine) return render();
   if (streamSong !== undefined) return render(streamSong?.title, streamSong?.artist);

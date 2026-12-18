@@ -1,14 +1,10 @@
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import nowPlaying from './api/now-playing';
-import identifyProB from './api/identify-pro-b';
 
 function installNowPlaying(server) {
-  const env = loadEnv(server.config.mode, process.cwd(), 'AUDIOTAG_');
-  if (env.AUDIOTAG_API_KEY) process.env.AUDIOTAG_API_KEY ??= env.AUDIOTAG_API_KEY;
   server.middlewares.use('/api/now-playing', nowPlaying);
-  server.middlewares.use('/api/identify-pro-b', identifyProB);
 }
 
 // Inline the built CSS into <style> in index.html — keeps the zero
@@ -43,6 +39,8 @@ function inlineCssPlugin() {
 
 export default defineConfig({
   root: 'src',
+  // Local equivalent of Vercel's Python route, shared with vite preview.
+  server: { proxy: { '^/api/identify-pro-b$': 'http://127.0.0.1:8765' } },
   // src/public is copied verbatim to the output root: manifest.json,
   // sounds/, images/, downloads/, js/keepAlive.js (worker loaded by URL).
   publicDir: 'public',
