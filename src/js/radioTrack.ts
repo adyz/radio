@@ -3,6 +3,14 @@ import type stations from '../stations.json';
 export type Station = (typeof stations)[number];
 export type RadioTrack = { title: string; artist: string };
 
+// These public feeds also allow the browser to request the current artwork.
+export const artworkFeeds: Record<string, string> = {
+  'kiss-fm': 'https://api.kissfm.ro/api/v2/now-playing',
+  'magic-fm': 'https://api.magicfm.ro/api/v2/now-playing',
+  'rock-fm': 'https://api.rockfm.ro/api/v2/now-playing',
+  'fip-radio-france': 'https://api.radiofrance.fr/livemeta/pull/7',
+};
+
 const placeholders = new Set([
   'unknown', 'unknownartist', 'unknowntitle', 'reclama', 'publicitate',
   'advertisement', 'radioromania', 'biniliinvinge', 'nowplayinginfogoeshere',
@@ -15,6 +23,11 @@ function clean(value: string) {
 
 function key(text: string) {
   return text.normalize('NFD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+export function matchesTrack(song: RadioTrack, title: unknown, artist: unknown) {
+  return typeof title === 'string' && typeof artist === 'string' &&
+    key(title) === key(song.title) && key(artist) === key(song.artist);
 }
 
 export function track(station: Station, artist: unknown, title: unknown): RadioTrack | null {

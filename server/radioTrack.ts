@@ -1,9 +1,7 @@
-import { track, fromLine, type RadioTrack, type Station } from '../src/js/radioTrack.js';
+import { artworkFeeds, track, fromLine, type RadioTrack, type Station } from '../src/js/radioTrack.js';
 
 export const feeds: Record<string, string> = {
-  'kiss-fm': 'https://api.kissfm.ro/api/v2/now-playing',
-  'magic-fm': 'https://api.magicfm.ro/api/v2/now-playing',
-  'rock-fm': 'https://api.rockfm.ro/api/v2/now-playing',
+  ...artworkFeeds,
   'virgin-radio-romania': 'https://virginradio.ro/track_info.json',
   'europa-fm': 'https://www.europafm.ro/track_info.json',
   'profm': 'https://www.profm.ro/api-current-song/2918',
@@ -11,7 +9,6 @@ export const feeds: Record<string, string> = {
   'radio-guerrilla': 'https://www.guerrillaradio.ro/wp-admin/admin-ajax.php?action=get_latest_songs',
   'digi-fm': 'https://www.digifm.ro/',
   'national-fm': 'https://www.nationalfm.ro/asculta-online',
-  'fip-radio-france': 'https://api.radiofrance.fr/livemeta/pull/7'
 };
 
 function recent(timestamp: number, now: number) {

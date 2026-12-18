@@ -241,6 +241,90 @@ test.describe('Radio Player E2E', () => {
     await expect(c.pauseButton).toBeVisible();
   });
 
+  test('opens an on-demand song search and keeps the selected track across live updates', async ({ page, context }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await mockStreams(page);
+    await page.addInitScript(() => {
+      window.EventSource = class {
+        constructor() { window.sendSong = song => this.onmessage({ data: JSON.stringify(song) }); }
+        close() {}
+      };
+    });
+    const song = { artist: 'A & B', title: 'În oraș #2 / 100%?' };
+    const requests = [];
+    const image = 'https://api.kissfm.ro/cover.png';
+    await page.route('https://api.kissfm.ro/**', route => {
+      requests.push(route.request().url());
+      if (route.request().url() === image) return route.fulfill({ path: 'src/public/images/logo.png' });
+      return route.fulfill({ json: { data: [{ stream_id: 1, track: { ...song, is_song: true, cover: { url: image } } }] } });
+    });
+    await context.route('https://www.youtube.com/**', route => route.fulfill({ body: 'Search' }));
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    await ui(page).playButton.click();
+    await page.waitForFunction(() => window.sendSong !== undefined);
+    await page.evaluate(song => window.sendSong(song), song);
+    const button = page.getByRole('button', { name: /Caută piesa/ });
+    const dialog = page.getByRole('dialog', { name: 'Caută piesa' });
+    expect(requests).toEqual([]);
+    await button.press('Enter');
+    await expect(dialog.locator('img')).toBeVisible();
+    expect(requests).toEqual(['https://api.kissfm.ro/api/v2/now-playing', image]);
+    await page.keyboard.press('Escape');
+    await expect(button).toBeFocused();
+    await button.click();
+    await page.evaluate(() => window.sendSong({ title: 'Următoarea', artist: 'C' }));
+    await expect(dialog.getByText(song.title)).toBeVisible();
+    const term = encodeURIComponent(song.artist + ' ' + song.title);
+    const link = name => dialog.getByRole('link', { name });
+    await expect(link('Spotify')).toHaveAttribute('href', 'https://open.spotify.com/search/' + term);
+    await expect(link('Apple Music')).toHaveAttribute('href', 'https://music.apple.com/search?term=' + term);
+    expect(requests.filter(url => url !== image)).toHaveLength(1);
+    const popup = page.waitForEvent('popup');
+    await link('YouTube').click();
+    const results = await popup;
+    await expect(results).toHaveURL('https://www.youtube.com/results?search_query=' + term);
+    await results.close();
+    await expect(dialog).toBeHidden();
+    await expect(button).toContainText('Următoarea');
+    await expect(ui(page).pauseButton).toBeVisible();
+  });
+
+  test('requests only matching artwork directly and keeps links usable if the image fails', async ({ page }) => {
+    await mockStreams(page);
+    const song = { artist: 'Artist', title: 'Titlu' };
+    let apiRequests = 0;
+    await page.route('**/api/**', route => { apiRequests++; return songEvent(route, song); });
+    const lookups = [];
+    await page.route('https://musicbrainz.org/**', route => {
+      lookups.push(new URL(route.request().url()).searchParams.get('query'));
+      const recording = (name, id) => ({
+        title: song.title, 'artist-credit': [{ name }],
+        releases: [{ 'release-group': { id, 'primary-type': 'Single' } }],
+      });
+      return route.fulfill({ json: { recordings: [
+        recording('Alt artist', '11111111-2222-3333-4444-555555555555'),
+        recording(song.artist, '48140466-cff6-3222-bd55-63c27e43190d'),
+      ] } });
+    });
+    const images = [];
+    await page.route('https://coverartarchive.org/**', route => { images.push(route.request().url()); return route.abort(); });
+    await page.goto('/');
+    await ui(page).nextButton.click();
+    const trigger = page.getByRole('button', { name: /Caută piesa/ });
+    await expect(trigger).toBeVisible();
+    expect(lookups).toEqual([]);
+    await trigger.click();
+    await expect.poll(() => lookups).toEqual([expect.stringContaining('recording:"Titlu" AND artist:"Artist"')]);
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('link')).toHaveCount(3);
+    await expect(dialog.locator('img')).toBeHidden();
+    await dialog.getByRole('button', { name: 'Închide' }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => images).toEqual(['https://coverartarchive.org/release-group/48140466-cff6-3222-bd55-63c27e43190d/front-250']);
+    expect(apiRequests).toBe(1);
+  });
+
   test('reads ICY music and audio from one request without an API connection', async ({ page }) => {
     const c = ui(page);
     const audio = readFileSync('src/public/sounds/test-tone.mp3');

@@ -64,6 +64,22 @@ Browserul se reconectează automat, independent de audio. Cât timp o instanță
 are cereri în curs, consumă din [cota de memorie](https://vercel.com/docs/functions/usage-and-pricing),
 inclusiv între două schimbări de piesă.
 
+### Caută piesa
+
+Apasă pe titlu sau pe artist pentru a căuta piesa pe **Spotify, YouTube sau
+Apple Music**. Se deschide un meniu care păstrează piesa aleasă chiar dacă
+postul trece la următoarea. Fiecare link deschide rezultatele căutării după
+artist și titlu într-o filă nouă. Redarea radio rămâne independentă.
+
+Doar la deschiderea [meniului](src/js/songSearch.ts), browserul caută coperta
+direct la sursă, fără să treacă prin API-ul Coji sau Vercel. Pentru Kiss FM,
+Magic FM, Rock FM și FIP, consultă datele publice ale postului. Pentru celelalte
+posturi, trimite artistul și titlul la [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API/Search/RecordingSearch)
+și încarcă imaginea de la [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API)
+doar dacă ambele se potrivesc. Ultimul rezultat se refolosește timp de un minut.
+Dacă lipsește coperta sau serviciul este ocupat, nota muzicală rămâne vizibilă
+și toate cele trei linkuri funcționează în continuare.
+
 ## Mașina de stare
 
 XState v5, 7 stări. Tot ce era orchestrare manuală e acum declarativ: timerii sunt `after`-delays (ieșirea din stare le anulează), `player.play()` e promise actor invocat (un rezultat întârziat după ieșirea din stare e aruncat prin construcție — fostul mecanism `playId`), iar watchdog-ul și supervizorul de sunete sunt callback actors care trăiesc exact cât stările lor. Side-effects-urile rămân un tabel declarativ (`STATE_FX`), aplicat ca entry action la fiecare intrare în stare.
