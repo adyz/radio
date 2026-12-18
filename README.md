@@ -20,6 +20,7 @@ index.html               ← UI (butoane, poster, selector)
        ├─ theme.ts            ← theme color pe prefers-color-scheme
        ├─ soundEffects.ts     ← audioInstance: blob preload, warmUp, ensure
        ├─ mediaSession.ts     ← Now Playing + re-înregistrare handlers (iOS)
+       ├─ favicon.ts          ← pulsul din centrul pictogramei filei
        ├─ serviceWorker.ts    ← înregistrare + reload amânat la idle
        ├─ stationSelector.ts  ← listbox accesibil (focus, keyboard, ARIA)
        └─ radioCore.ts        ← adaptor subțire: API imperativ → events
@@ -162,11 +163,11 @@ Notă: dacă sumarul text afișează numere de linii lângă un fișier care are
 | **system pause vs user pause** | Pauza OS ≠ pauza userului | Pause neașteptat + offline → retry cu sunete; pauza userului rămâne pauză (și offline); intenția expiră după 2s |
 | **sound supervisor** | Mereu un sunet audibil | `ensure()` re-asertat periodic; eroarea nu tace niciodată singură; play înainte de stop la schimbul de sunete |
 
-### E2E tests — `e2e/radio.spec.js` (37 de teste, Playwright)
+### E2E tests — `e2e/radio.spec.js` (39 de teste, Playwright)
 
 Testează aplicația completă în Chromium real. Stream-urile radio sunt interceptate și servite local (`test-tone.mp3`, plus un playlist HLS mock cu segmente `.ts` reale pentru stația FIP — Chromium redă `.m3u8` nativ).
 
-**Principiu: testele văd ce vede utilizatorul.** Toate interacțiunile trec prin roluri accesibile (`getByRole`, helper-ul `ui()`), iar asertările se fac pe text vizibil, titlul paginii (numele stației + ⏳/🔴/❤️‍🩹) și starea butoanelor — niciodată pe id-uri, clase CSS sau stare internă. Excepțiile white-box (ex. versionarea cache-ului de sunete) sunt marcate și justificate în comentarii.
+Testele folosesc roluri accesibile (`getByRole`, helper-ul `ui()`) și verifică textul vizibil, titlul paginii și starea butoanelor. Capturile Playwright nu includ bara de file, așa că testele redau faviconul la 16×16 pixeli și compară forma discului și culoarea centrului între cadre.
 
 ```bash
 npm run test:e2e  # playwright test
@@ -176,7 +177,9 @@ npm run test:e2e  # playwright test
 |---|---|---|
 | **Page load** | page loads with correct title and idle state | Title, play button vizibil, pause/stop ascunse |
 | | all radio station buttons are rendered in selector | 19 butoane în dropdown (`STATION_COUNT`) |
-| **Play/Pause/Stop** | clicking play starts playback | Pause vizibil, mesaj de loading ascuns, titlu 🔴 |
+| **Play/Pause/Stop** | clicking play starts playback | Buton de pauză vizibil, mesaj de încărcare ascuns, numele stației în titlu |
+| | the favicon centre pulses from red to cream during playback and resets on pause | Centrul pulsează între roșu și crem la redare. La pauză revine pictograma inițială. |
+| | the favicon centre pulses from red to white during loading, respecting reduced motion and stop | Centrul pulsează între roșu și alb la încărcare. Pictograma rămâne statică la oprire sau cu mișcarea redusă activată. |
 | | clicking stop returns to idle | Stop → play button revine |
 | **Station switching** | clicking next changes station | Titlul arată noua stație (Europa FM) |
 | | clicking prev wraps to last station from first | Prev din Kiss FM → FIP Radio France (ultima) |

@@ -13,6 +13,7 @@ import type { RadioCore, RadioState } from './radioCore';
 import { isLoadingLike, isErrorLike, playbackStateFor } from './radioCore';
 import { LABELS } from './labels';
 import { cloudinaryImageUrl } from './cloudinary';
+import { updateFavicon } from './favicon';
 import { radioSelect, posterImage, loadingMsg, loadingNoise, errorNoise } from './dom';
 
 // core reference — connected after createRadioCore(); updateMediaSession runs
@@ -126,6 +127,8 @@ export const updateMediaSession = (newState: RadioState) => {
   }
 
   posterImage.querySelector('img')!.src = cloudinaryImageUrl(displayText, isLive);
-  document.title = `${isLoading ? "⏳" : ''} ${hasError ? '❤️‍🩹' : ''} ${isLive ? '🔴' : ''} ${isIdle ? idleText : isLoading ? `${LABELS.loading} ${title}` : hasError ? LABELS.error : title}`;
-  loadingMsg.innerText = isLoading ? `${LABELS.loading} ${title}` : '';
+  const loadingText = isLoading ? `${LABELS.loading} ${title}` : '';
+  document.title = loadingText || displayText;
+  loadingMsg.innerText = loadingText;
+  updateFavicon(isLive ? 'playing' : isLoading ? 'loading' : 'static');
 };

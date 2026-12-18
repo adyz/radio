@@ -79,6 +79,38 @@ async function getStationCount(page) {
   return page.locator('#radioSelect option').count();
 }
 
+// Playwright screenshots exclude the tab strip. Render the icon at tab size
+// and mask out the centre to compare the rest of the disc between frames.
+async function faviconFrame(page) {
+  const icon = page.locator('link[rel="icon"]');
+  await expect(icon).toHaveCount(1);
+  return icon.evaluate(async link => {
+    const image = new Image();
+    image.src = link.href;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 16;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0, 16, 16);
+    const centre = Array.from(ctx.getImageData(8, 8, 1, 1).data.slice(0, 3));
+    ctx.clearRect(5, 5, 6, 6);
+    return { centre, disc: canvas.toDataURL() };
+  });
+}
+
+async function expectPulse(page, halfPeriod, target) {
+  const first = await faviconFrame(page);
+  expect(first.centre).toEqual([233, 93, 93]);
+  await page.clock.runFor(halfPeriod);
+  expect(await faviconFrame(page)).toEqual({ centre: target, disc: first.disc });
+  await page.clock.runFor(halfPeriod);
+  expect(await faviconFrame(page)).toEqual(first);
+}
+
+function staticIcons(page) {
+  return page.locator('link[rel="icon"]').evaluateAll(links => links.map(link => link.href));
+}
+
 // --- User-facing locators ---
 // Tests interact through accessible roles/names and visible text — the same
 // things a user (or screen reader) perceives, never ids or CSS classes.
@@ -146,7 +178,7 @@ test.describe('Radio Player E2E', () => {
   test('page loads with correct title and idle state', async ({ page }) => {
     const c = ui(page);
     await page.goto('/');
-    await expect(page).toHaveTitle(/Radio Player|Coji/);
+    await expect(page).toHaveTitle('Coji Radio Player');
     await expect(c.playButton).toBeVisible();
     await expect(c.pauseButton).toBeHidden();
     await expect(c.stopButton).toBeHidden();
@@ -179,10 +211,48 @@ test.describe('Radio Player E2E', () => {
 
     await c.playButton.click();
 
-    // Playing: pause control appears, loading message gone, live dot in title
     await expect(c.pauseButton).toBeVisible({ timeout: 8000 });
     await expect(c.loadingMsg).toBeHidden();
-    await expect(page).toHaveTitle(/🔴/);
+    await expect(page).toHaveTitle('Kiss FM');
+  });
+
+  test('the favicon centre pulses from red to cream during playback and resets on pause', async ({ page }) => {
+    const c = ui(page);
+    await mockStreams(page);
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(10000);
+    await page.goto('/');
+    const original = await staticIcons(page);
+
+    await c.playButton.click();
+    await expect(c.pauseButton).toBeVisible();
+    await expectPulse(page, 1200, [245, 239, 185]);
+
+    await c.pauseButton.click();
+    await expect(c.playButton).toBeVisible();
+    await expect(page).toHaveTitle('Kiss FM');
+    await expect.poll(() => staticIcons(page)).toEqual(original);
+  });
+
+  test('the favicon centre pulses from red to white during loading, respecting reduced motion and stop', async ({ page }) => {
+    const c = ui(page);
+    await mockStreamsHang(page);
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(10000);
+    await page.goto('/');
+    const original = await staticIcons(page);
+    await c.playButton.click();
+    await expect(page).toHaveTitle('Se încarcă... Kiss FM');
+
+    await expectPulse(page, 600, [255, 255, 255]);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect.poll(() => staticIcons(page)).toEqual(original);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect(page.locator('link[rel="icon"]')).toHaveCount(1);
+    await c.stopButton.click();
+    await expect.poll(() => staticIcons(page)).toEqual(original);
+    await expect(page).toHaveTitle('Coji Radio Player');
   });
 
   test('clicking stop returns to idle', async ({ page }) => {
@@ -327,13 +397,12 @@ test.describe('Radio Player E2E', () => {
     // The buffered audio drains, playback silently freezes — the app must
     // notice on its own (no 'error' event fires in this scenario).
     connectionDown = true;
-    await expect(page).toHaveTitle(/⏳|❤️‍🩹/, { timeout: 45000 });
+    await expect(page).toHaveTitle(/^(Se încarcă\.\.\. FIP Radio France|Eroare)$/, { timeout: 45000 });
 
     // The connection comes back — the app must recover without any click
     connectionDown = false;
     await expect(c.pauseButton).toBeVisible({ timeout: 45000 });
-    await expect(page).toHaveTitle(/🔴/);
-    await expect(page).toHaveTitle(/FIP/);
+    await expect(page).toHaveTitle('FIP Radio France');
   });
 
   // --- Station selector UI ---
@@ -495,12 +564,15 @@ test.describe('Radio Player E2E', () => {
     const c = ui(page);
     await mockStreamsError(page);
     await page.goto('/');
+    const original = await staticIcons(page);
 
     await c.playButton.click();
 
     // Should eventually show error message (after retry cycle)
     // Retry cycle: loading(6s) + retry delay(3s) + loading(6s) = ~15s worst case
     await expect(c.errorMsg).toBeVisible({ timeout: 25000 });
+    await expect(page).toHaveTitle('Eroare');
+    expect(await staticIcons(page)).toEqual(original);
 
     // In error state, stop button is visible (error/recovering both show stop)
     await expect(c.stopButton).toBeVisible();
