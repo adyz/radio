@@ -377,6 +377,52 @@ test.describe('Radio Player E2E', () => {
     expect(lookups).toHaveLength(1);
   });
 
+  test('centers a long song and its iTunes artwork as the open menu resizes', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 710 });
+    await mockStreams(page);
+    const song = { artist: 'Coldplay', title: 'Every Teardrop Is a Waterfall' };
+    const artworkUrl100 = 'https://is1-ssl.mzstatic.com/image/cover.jpg';
+    await page.route('**/api/now-playing?*', route => songEvent(route, song));
+    await page.route(artworkUrl100, route => route.fulfill({ path: 'src/public/images/logo.png' }));
+    let lookups = 0;
+    await page.route('https://itunes.apple.com/search?*', route => {
+      lookups++;
+      return route.fulfill({ json: { results: [{
+        kind: 'song', artistName: song.artist, trackName: song.title, trackPrice: 3.99,
+        collectionId: 123, trackId: 456, artworkUrl100,
+      }] } });
+    });
+    await page.goto('/');
+    await ui(page).nextButton.click();
+    await page.getByRole('button', { name: /Salvează pe/ }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.locator('#searchCover img')).toBeVisible();
+    const spotify = dialog.getByRole('link', { name: 'Spotify' });
+    const top = (await spotify.boundingBox()).y;
+    for (const width of [390, 320, 1024]) {
+      await page.setViewportSize({ width, height: 710 });
+      await expect(async () => {
+        const cover = await dialog.locator('#searchCover img').boundingBox();
+        const badge = await dialog.locator('#itunesStore img').boundingBox();
+        const title = await dialog.getByText(song.title).evaluate(element => {
+          const text = document.createRange();
+          text.selectNodeContents(element);
+          return text.getBoundingClientRect().toJSON();
+        });
+        const stacked = title.bottom < cover.y;
+        if (width === 320) expect(stacked).toBe(true);
+        if (width === 1024) expect(stacked).toBe(false);
+        if (stacked) expect(title.x + title.width / 2).toBeCloseTo(width / 2, 0);
+        else expect(Math.abs(title.top - cover.y)).toBeLessThan(4);
+        const right = stacked ? badge.x + badge.width : Math.max(badge.x + badge.width, title.right);
+        expect((cover.x + right) / 2).toBeCloseTo(width / 2, 0);
+        expect(badge.y + badge.height).toBeCloseTo(cover.y + cover.height);
+        expect((await spotify.boundingBox()).y).toBe(top);
+      }).toPass({ timeout: 2000 });
+    }
+    expect(lookups).toBe(1);
+  });
+
   test('keeps all three searches usable when iTunes is unavailable', async ({ page }) => {
     await mockStreams(page);
     await page.route('**/api/now-playing?*', route => songEvent(route, { artist: 'A', title: 'B' }));

@@ -2,8 +2,35 @@ import { el } from './dom';
 import { artworkFeeds, matchesTrack, type RadioTrack } from './radioTrack';
 
 const panel = el('songSearch');
+const summary = el('songSummary');
+const details = el('searchDetails');
+const title = el('searchTitle');
+const artist = el('searchArtist');
 const cover = el('searchCover');
 const store = el<HTMLAnchorElement>('itunesStore');
+
+function textWidth(line: HTMLElement) {
+  const range = document.createRange();
+  range.selectNodeContents(line);
+  return range.getBoundingClientRect().width;
+}
+
+function fitStoreArtwork() {
+  if (store.hidden || !summary.clientWidth) return;
+  details.style.maxWidth = '';
+  for (const layout of ['inline', 'compact']) {
+    summary.dataset.layout = layout;
+    if (details.offsetHeight > cover.offsetHeight || store.offsetWidth > details.clientWidth) continue;
+
+    // Balanced lines can leave empty space on the right. Center only the visible content.
+    const width = Math.max(store.offsetWidth, textWidth(title), textWidth(artist));
+    details.style.maxWidth = Math.ceil(width) + 'px';
+    return;
+  }
+  summary.dataset.layout = 'stacked';
+}
+
+new ResizeObserver(fitStoreArtwork).observe(panel);
 
 type Artwork = { src: string; storeUrl?: string };
 type StoreTrack = {
@@ -55,14 +82,16 @@ let nextCatalogLookup = 0;
 
 export async function populateSongSearch(station: string, song: RadioTrack) {
   // Keep the selected song even if the radio advances while the panel is open.
-  el('searchTitle').textContent = song.title;
-  el('searchArtist').textContent = song.artist;
+  title.textContent = song.title;
+  artist.textContent = song.artist;
   const term = encodeURIComponent(song.artist + ' ' + song.title);
   el<HTMLAnchorElement>('searchSpotify').href = 'https://open.spotify.com/search/' + term;
   el<HTMLAnchorElement>('searchYouTube').href = 'https://www.youtube.com/results?search_query=' + term;
   el<HTMLAnchorElement>('searchApple').href = 'https://music.apple.com/search?term=' + term;
   store.hidden = true;
   store.removeAttribute('href');
+  delete summary.dataset.layout;
+  details.style.maxWidth = '';
   const image = new Image();
   image.alt = '';
   image.hidden = true;
@@ -87,6 +116,7 @@ export async function populateSongSearch(station: string, song: RadioTrack) {
   if (artwork.storeUrl) {
     store.href = artwork.storeUrl;
     store.hidden = false;
+    fitStoreArtwork();
   }
   image.src = artwork.src;
 }

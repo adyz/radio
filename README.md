@@ -84,7 +84,11 @@ Magic FM, Rock FM și FIP, consultă datele publice ale postului. Pentru celelal
 posturi, trimite artistul și titlul la [iTunes Search API](https://performance-partners.apple.com/search-api)
 pentru România. Dacă ambele se potrivesc și piesa e disponibilă în magazin,
 afișează coperta alături de [butonul oficial iTunes](https://www.apple.com/ph/itunes/link/)
-care deschide piesa respectivă. Fiecare filă face cel mult o căutare iTunes
+care deschide piesa respectivă. Dacă textul nu încape lângă copertă, meniul
+centrează titlul și artistul deasupra copertei și a butonului. La schimbarea
+lățimii, browserul reașază conținutul fără să repete căutarea.
+
+Fiecare filă face cel mult o căutare iTunes
 la trei secunde și refolosește ultimul rezultat timp de un minut.
 Dacă lipsește coperta sau serviciul este ocupat, nota muzicală rămâne vizibilă
 și toate cele trei linkuri funcționează în continuare.

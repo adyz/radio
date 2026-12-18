@@ -82,16 +82,16 @@
         <div id="new_selector__content" class="hidden selector-panel" role="listbox" aria-label="Posturi de radio"></div>
 
         <div id="songSearch" class="hidden selector-panel" role="dialog" aria-label="Caută piesa" aria-describedby="searchTitle searchArtist">
-          <div class="group grid flex-1 grid-cols-[auto_minmax(0,auto)] content-center items-center has-[a[href]]:items-end justify-center gap-3 px-3 py-1 border-b border-Border/50">
-            <div id="searchCover" class="relative grid size-16 sm:size-20 min-[350px]:group-has-[a[href]]:size-22 place-items-center rounded-xl bg-Bg text-Red" aria-hidden="true">
+          <div id="songSummary" class="flex-1 content-center justify-center py-1 border-b border-Border/50">
+            <div id="searchCover" class="relative grid place-items-center rounded-xl bg-Bg text-Red" aria-hidden="true">
               <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M9 4 21 2v14a3.5 3.5 0 1 1-2-3.16V7L11 8.33V18a3.5 3.5 0 1 1-2-3.16Z"/>
               </svg>
             </div>
-            <div class="min-w-0">
-              <p id="searchTitle" class="line-clamp-3 text-base font-semibold leading-[19px] wrap-anywhere"></p>
-              <p id="searchArtist" class="line-clamp-2 mt-1 text-sm leading-[17px] text-Brown/80 wrap-anywhere"></p>
-              <a id="itunesStore" hidden class="mt-2 block w-fit" target="_blank" rel="noopener noreferrer">
+            <div id="searchDetails" class="min-w-0">
+              <p id="searchTitle" class="font-semibold wrap-anywhere"></p>
+              <p id="searchArtist" class="line-clamp-2 text-Brown/80 wrap-anywhere"></p>
+              <a id="itunesStore" hidden class="block w-max" target="_blank" rel="noopener noreferrer">
                 <img src="./images/itunes-badge.png" width="110" height="40" alt="Deschide piesa în iTunes Store">
               </a>
             </div>
