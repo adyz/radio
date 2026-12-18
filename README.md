@@ -41,6 +41,11 @@ Titlul filei urmează formatul **Kiss FM | Coldplay – Yellow**. Când lipsesc
 datele piesei sau redarea e pe pauză, rămâne numele postului. Titlul se
 actualizează și când lucrezi în altă filă, atât prin ICY, cât și prin SSE.
 
+În comenzile media ale sistemului, primul rând păstrează numele postului
+(**Kiss FM**), iar al doilea arată piesa și artistul (**Yellow – Coldplay**).
+La pauză sau când lipsesc datele piesei, al doilea rând revine la
+**Coji Radio Player**.
+
 - **Kiss FM, Magic FM și Rock FM** permit citirea ICY în browser. Când service
   worker-ul controlează pagina, acesta cere metadatele pe conexiunea audio,
   separă blocurile ICY înainte de decodare și trimite titlurile către pagina

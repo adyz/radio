@@ -1,5 +1,6 @@
 import stations from '../stations.json';
 import { el, radioSelect } from './dom';
+  import { updatePlayingTrack } from './mediaSession';
 import type { RadioState } from './radioCore';
 import { parseStreamTitle, type RadioTrack } from './radioTrack';
 import { initSelector } from './selector';
@@ -64,11 +65,7 @@ function render(songTitle = '', songArtist = '') {
   label.hidden = !songTitle || !songArtist;
   title.textContent = songTitle;
   artist.textContent = songArtist;
-  // Loading, pause and error titles belong to the playback state in mediaSession.
-  if (playingId) {
-    const station = stations[radioSelect.selectedIndex].name;
-    document.title = label.hidden ? station : `${station} | ${songArtist} – ${songTitle}`;
-  }
+  if (playingId) updatePlayingTrack(songTitle, songArtist);
   fitLines();
 }
 

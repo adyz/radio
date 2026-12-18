@@ -148,6 +148,14 @@ function songEvent(route, song) {
   });
 }
 
+async function expectMediaInfo(page, station, subtitle) {
+  const info = await page.evaluate(() => {
+    const { title, artist } = navigator.mediaSession.metadata;
+    return [title, artist];
+  });
+  expect(info).toEqual([station, subtitle]);
+}
+
 // Never contact live broadcasters for metadata during playback tests.
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/now-playing?*', route => songEvent(route, null));
@@ -231,15 +239,18 @@ test.describe('Radio Player E2E', () => {
     expect((await c.pauseButton.boundingBox()).y).toBe(y);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
     await expect(page).toHaveTitle(`Kiss FM | A & B – ${title}`);
+    await expectMediaInfo(page, 'Kiss FM', `${title} – A & B`);
     await c.pauseButton.click();
     await expect(status).toHaveText('', { useInnerText: true });
     await expect(page).toHaveTitle('Kiss FM');
+    await expectMediaInfo(page, 'Kiss FM', 'Coji Radio Player');
     await c.playButton.click();
     await expect(status.getByText(title)).toBeVisible();
     await expect(page).toHaveTitle(`Kiss FM | A & B – ${title}`);
     await c.nextButton.click();
     await expect(status).toHaveText('', { useInnerText: true });
     await expect(page).toHaveTitle('Europa FM');
+    await expectMediaInfo(page, 'Europa FM', 'Coji Radio Player');
     await expect.poll(() => requests).toEqual(['kiss-fm', 'kiss-fm', 'europa-fm']);
     await expect(c.pauseButton).toBeVisible();
   });
@@ -475,6 +486,7 @@ test.describe('Radio Player E2E', () => {
     await expect(page.getByRole('status')).toContainText('Direct');
     await expect(page.getByRole('status')).toContainText('Artist');
     await expect(page).toHaveTitle('Kiss FM | Artist – Direct');
+    await expectMediaInfo(page, 'Kiss FM', 'Direct – Artist');
     await page.waitForFunction(() => document.getElementById('player').currentTime > 0.8);
     expect(connections).toBe(1);
     expect(lookups).toBe(0);
@@ -511,6 +523,7 @@ test.describe('Radio Player E2E', () => {
     await page.evaluate(() => window.sources[0].send({ title: 'Piesa 2', artist: 'Altul' }));
     await expect(status).toContainText('Piesa 2');
     await expect(page).toHaveTitle('Europa FM | Altul – Piesa 2');
+    await expectMediaInfo(page, 'Europa FM', 'Piesa 2 – Altul');
     const setHidden = hidden => page.evaluate(value => {
       Object.defineProperty(document, 'hidden', { value, configurable: true });
       document.dispatchEvent(new Event('visibilitychange'));
@@ -519,6 +532,7 @@ test.describe('Radio Player E2E', () => {
     expect(await page.evaluate(() => window.sources[0].closed)).toBe(false);
     await page.evaluate(() => window.sources[0].send({ title: 'Piesa 3', artist: 'Artist' }));
     await expect(page).toHaveTitle('Europa FM | Artist – Piesa 3');
+    await expectMediaInfo(page, 'Europa FM', 'Piesa 3 – Artist');
     await setHidden(false);
     expect(await page.evaluate(() => window.sources.length)).toBe(1);
     await expect(status).toContainText('Piesa 3');
@@ -526,6 +540,7 @@ test.describe('Radio Player E2E', () => {
     await page.evaluate(() => window.sources[0].send(null));
     await expect(status).toHaveText('', { useInnerText: true });
     await expect(page).toHaveTitle('Europa FM');
+    await expectMediaInfo(page, 'Europa FM', 'Coji Radio Player');
     await setHidden(true);
     await c.pauseButton.click();
     await expect(c.playButton).toBeVisible();
@@ -537,6 +552,7 @@ test.describe('Radio Player E2E', () => {
       window.sources[0].send({ title: 'Expirată', artist: 'Artist' });
     });
     await expect(page).toHaveTitle('Europa FM | Artist – Piesa 4');
+    await expectMediaInfo(page, 'Europa FM', 'Piesa 4 – Artist');
   });
 
   test('switches subscriptions and keeps playing on a metadata error', async ({ page }) => {
