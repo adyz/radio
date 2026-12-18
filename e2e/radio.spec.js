@@ -79,36 +79,12 @@ async function getStationCount(page) {
   return page.locator('#radioSelect option').count();
 }
 
-// Playwright screenshots exclude the tab strip. Render the icon at tab size
-// and mask out the centre to compare the rest of the disc between frames.
-async function faviconFrame(page) {
-  const icon = page.locator('link[rel="icon"]');
-  await expect(icon).toHaveCount(1);
-  return icon.evaluate(async link => {
-    const image = new Image();
-    image.src = link.href;
-    await image.decode();
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 16;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(image, 0, 0, 16, 16);
-    const centre = Array.from(ctx.getImageData(8, 8, 1, 1).data.slice(0, 3));
-    ctx.clearRect(5, 5, 6, 6);
-    return { centre, disc: canvas.toDataURL() };
-  });
-}
-
-async function expectPulse(page, halfPeriod, target) {
-  const first = await faviconFrame(page);
-  expect(first.centre).toEqual([233, 93, 93]);
-  await page.clock.runFor(halfPeriod);
-  expect(await faviconFrame(page)).toEqual({ centre: target, disc: first.disc });
-  await page.clock.runFor(halfPeriod);
-  expect(await faviconFrame(page)).toEqual(first);
-}
-
-function staticIcons(page) {
-  return page.locator('link[rel="icon"]').evaluateAll(links => links.map(link => link.href));
+// The tab strip is outside Playwright screenshots. Check the icon files offered to the browser.
+async function expectStaticFavicons(page) {
+  const paths = await page.locator('link[rel="icon"]').evaluateAll(links =>
+    links.map(link => new URL(link.href).pathname)
+  );
+  expect(paths).toEqual(['/favicon.ico', '/images/favicon.png', '/images/favicon.svg']);
 }
 
 // --- User-facing locators ---
@@ -179,6 +155,7 @@ test.describe('Radio Player E2E', () => {
     const c = ui(page);
     await page.goto('/');
     await expect(page).toHaveTitle('Coji Radio Player');
+    await expectStaticFavicons(page);
     await expect(c.playButton).toBeVisible();
     await expect(c.pauseButton).toBeHidden();
     await expect(c.stopButton).toBeHidden();
@@ -214,45 +191,7 @@ test.describe('Radio Player E2E', () => {
     await expect(c.pauseButton).toBeVisible({ timeout: 8000 });
     await expect(c.loadingMsg).toBeHidden();
     await expect(page).toHaveTitle('Kiss FM');
-  });
-
-  test('the favicon centre pulses from red to cream during playback and resets on pause', async ({ page }) => {
-    const c = ui(page);
-    await mockStreams(page);
-    await page.clock.install({ time: 0 });
-    await page.clock.pauseAt(10000);
-    await page.goto('/');
-    const original = await staticIcons(page);
-
-    await c.playButton.click();
-    await expect(c.pauseButton).toBeVisible();
-    await expectPulse(page, 1200, [245, 239, 185]);
-
-    await c.pauseButton.click();
-    await expect(c.playButton).toBeVisible();
-    await expect(page).toHaveTitle('Kiss FM');
-    await expect.poll(() => staticIcons(page)).toEqual(original);
-  });
-
-  test('the favicon centre pulses from red to white during loading, respecting reduced motion and stop', async ({ page }) => {
-    const c = ui(page);
-    await mockStreamsHang(page);
-    await page.clock.install({ time: 0 });
-    await page.clock.pauseAt(10000);
-    await page.goto('/');
-    const original = await staticIcons(page);
-    await c.playButton.click();
-    await expect(page).toHaveTitle('Se încarcă... Kiss FM');
-
-    await expectPulse(page, 600, [255, 255, 255]);
-
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await expect.poll(() => staticIcons(page)).toEqual(original);
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await expect(page.locator('link[rel="icon"]')).toHaveCount(1);
-    await c.stopButton.click();
-    await expect.poll(() => staticIcons(page)).toEqual(original);
-    await expect(page).toHaveTitle('Coji Radio Player');
+    await expectStaticFavicons(page);
   });
 
   test('clicking stop returns to idle', async ({ page }) => {
@@ -263,8 +202,12 @@ test.describe('Radio Player E2E', () => {
 
     await c.playButton.click();
     await expect(c.stopButton).toBeVisible({ timeout: 3000 });
+    await expect(page).toHaveTitle('Se încarcă... Kiss FM');
+    await expectStaticFavicons(page);
 
     await c.stopButton.click();
+    await expect(page).toHaveTitle('Coji Radio Player');
+    await expectStaticFavicons(page);
     await expect(c.playButton).toBeVisible();
     await expect(c.stopButton).toBeHidden();
   });
@@ -564,7 +507,6 @@ test.describe('Radio Player E2E', () => {
     const c = ui(page);
     await mockStreamsError(page);
     await page.goto('/');
-    const original = await staticIcons(page);
 
     await c.playButton.click();
 
@@ -572,7 +514,7 @@ test.describe('Radio Player E2E', () => {
     // Retry cycle: loading(6s) + retry delay(3s) + loading(6s) = ~15s worst case
     await expect(c.errorMsg).toBeVisible({ timeout: 25000 });
     await expect(page).toHaveTitle('Eroare');
-    expect(await staticIcons(page)).toEqual(original);
+    await expectStaticFavicons(page);
 
     // In error state, stop button is visible (error/recovering both show stop)
     await expect(c.stopButton).toBeVisible();
@@ -964,6 +906,8 @@ test.describe('Offline mid-playback — always audible', () => {
 
     // A deliberate pause is respected: play control shows, no error, no sounds
     await expect(c.playButton).toBeVisible();
+    await expect(page).toHaveTitle('Kiss FM');
+    await expectStaticFavicons(page);
     await page.waitForTimeout(4000); // enough for any misfired retry to surface
     await expect(c.playButton).toBeVisible();
     await expect(c.errorMsg).toBeHidden();
