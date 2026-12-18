@@ -2,7 +2,7 @@
 // Bump APP_CACHE version when static files change to force re-cache.
 // Bump SOUND_CACHE version when sound files change.
 
-const APP_CACHE_NAME = 'radio-app-v3';
+const APP_CACHE_NAME = 'radio-app-v4';
 const CACHE_NAME = 'radio-images-v3';
 const SOUND_CACHE_NAME = 'radio-sounds-v2';
 const MAX_CACHED_IMAGES = 30;
@@ -16,8 +16,16 @@ const APP_SHELL = [
   './js/index.js',
   './js/keepAlive.js',
   './manifest.json',
+  './favicon.ico',
+  './images/favicon.svg',
   './images/favicon.png',
   './images/logo.png',
+  './images/icons/icon-192x192.png',
+  './images/icons/icon-512x512.png',
+  './images/icons/maskable-192x192.png',
+  './images/icons/maskable-512x512.png',
+  './images/icons/mstile-150.png',
+  './images/icons/safari-pinned-tab.svg',
 ];
 
 const PRECACHE_SOUNDS = [
