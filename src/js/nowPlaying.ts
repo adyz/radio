@@ -12,7 +12,7 @@ const artist = el('trackArtist');
 const identify = el<HTMLButtonElement>('identifySong');
 const prompt = identify.querySelector('span')!;
 const initialPrompt = prompt.textContent;
-const proB = stations.find(station => station.id === 'radio-pro-b-romania')!;
+let revealButton: number | undefined;
 let recognition: AbortController | undefined;
 let expiry: number | undefined;
 let playingId: string | undefined;
@@ -67,7 +67,7 @@ function fitLines() {
 }
 
 function display(songTitle = '', songArtist = '') {
-  identify.hidden = playingId !== proB.id || !navigator.onLine || !!(songTitle && songArtist);
+  identify.hidden = !playingId || !navigator.onLine || revealButton !== undefined || !!(songTitle && songArtist);
   if (songTitle === title.textContent && songArtist === artist.textContent) return;
   label.hidden = !songTitle || !songArtist;
   title.textContent = songTitle;
@@ -86,26 +86,27 @@ function resetRecognition() {
 }
 
 function render(songTitle = '', songArtist = '') {
-  // An empty SSE update must not erase a manual match. A real broadcast title wins.
+  // Empty ICY/SSE updates must not erase a manual match. A real broadcast title wins.
   if (recognition && (!songTitle || !songArtist)) return;
   resetRecognition();
   display(songTitle, songArtist);
 }
 
 identify.addEventListener('click', async () => {
-  if (identify.hidden || recognition) return;
+  const station = stations[radioSelect.selectedIndex];
+  if (identify.hidden || recognition || station.id !== playingId) return;
   const request = new AbortController();
   recognition = request;
   identify.disabled = true;
   prompt.textContent = 'Identific piesa…';
   try {
-    const response = await fetch('/api/identify-pro-b', {
+    const response = await fetch('/api/identify?station=' + encodeURIComponent(station.id), {
       method: 'POST', headers: { 'X-Coji-Action': 'identify' },
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]),
     });
     const data = response.ok ? await response.json() : null;
     if (recognition !== request) return;
-    const song = track(proB, data?.artist, data?.title);
+    const song = track(station, data?.artist, data?.title);
     if (song) {
       display(song.title, song.artist);
       expiry = window.setTimeout(() => {
@@ -125,7 +126,8 @@ identify.addEventListener('click', async () => {
 
 initSelector(el('songSearch'), [label], () => {
   if (playingId && title.textContent && artist.textContent) {
-    void populateSongSearch(playingId, { title: title.textContent, artist: artist.textContent });
+    // The station's artwork feed has no entry for a manually identified song.
+    void populateSongSearch(recognition ? undefined : playingId, { title: title.textContent, artist: artist.textContent });
     return el('searchSpotify');
   }
 });
@@ -168,8 +170,10 @@ function sync() {
   window.clearTimeout(timer);
   events?.close();
   events = undefined;
-  resetRecognition();
-  if (!playingId || !navigator.onLine) return render();
+  if (!playingId || !navigator.onLine) {
+    resetRecognition();
+    return render();
+  }
   if (streamSong !== undefined) return render(streamSong?.title, streamSong?.artist);
   render();
   const id = playingId;
@@ -183,7 +187,17 @@ export function updateNowPlaying(state: RadioState) {
   if (state === 'idle') retryStation = undefined;
   const id = state === 'playing' ? stations[radioSelect.selectedIndex].id : undefined;
   if (id === playingId) return;
+  resetRecognition();
+  window.clearTimeout(revealButton);
+  revealButton = undefined;
   playingId = id;
+  // Give the first metadata block a chance to arrive before showing the button.
+  if (id && !streamSong) {
+    revealButton = window.setTimeout(() => {
+      revealButton = undefined;
+      if (label.hidden && navigator.onLine) identify.hidden = false;
+    }, 1500);
+  }
   sync();
 }
 

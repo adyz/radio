@@ -40,7 +40,7 @@ function inlineCssPlugin() {
 export default defineConfig({
   root: 'src',
   // Local equivalent of Vercel's Python route, shared with vite preview.
-  server: { proxy: { '^/api/identify-pro-b$': 'http://127.0.0.1:8765' } },
+  server: { proxy: { '^/api/identify([?]|$)': 'http://127.0.0.1:8765' } },
   // src/public is copied verbatim to the output root: manifest.json,
   // sounds/, images/, downloads/, js/keepAlive.js (worker loaded by URL).
   publicDir: 'public',

@@ -35,7 +35,7 @@ index.html               ← UI (butoane, poster, selector)
 
 Artistul apare deasupra titlului în timpul redării. Zona se golește la
 pauză, la schimbarea postului sau când postul nu anunță o piesă. Playerul folosește
-datele postului și permite identificarea la cerere pe Pro-B, fără microfon.
+datele postului și permite identificarea la cerere pe toate posturile, fără microfon.
 
 Titlul filei urmează formatul **Kiss FM | Coldplay – Yellow**. Când lipsesc
 datele piesei sau redarea e pe pauză, rămâne numele postului. Titlul se
@@ -76,24 +76,32 @@ Browserul se reconectează automat, independent de audio. Cât timp o instanță
 are cereri în curs, consumă din [cota de memorie](https://vercel.com/docs/functions/usage-and-pricing),
 inclusiv între două schimbări de piesă.
 
-### Ce piesă e? · Radio Pro-B
+### Ce piesă e?
 
-Pro-B transmite adesea doar `www.radioprob.ro` ca [titlu curent](https://live.radioprob.ro/8888/currentsong?sid=1).
-Când postul nu anunță piesa, poți apăsa **Ce piesă e?**. O potrivire apare
-timp de un minut în player, în titlul filei și în comenzile media. Meniul
-**Salvează pe** funcționează ca la celelalte posturi. Dacă Pro-B anunță între
-timp o piesă, datele lui au prioritate. Pauza și schimbarea postului anulează
-cererea în browser. Funcția Python poate termina operația deja începută.
+Pe orice post, când lipsesc artistul sau titlul, apare butonul **Ce piesă e?**.
+Playerul așteaptă 1,5 secunde la începutul redării pentru a lăsa timp să
+sosească primele metadate. Sloganurile posturilor și reclamele marcate ca
+atare nu sunt tratate ca piese. La pauză sau offline, butonul dispare.
 
-Doar apăsarea butonului declanșează `POST /api/identify-pro-b`.
-[Funcția Python](api/identify-pro-b.py) citește aproximativ 12 secunde de MP3
-din fluxul Pro-B din catalog. [ShazamIO](https://github.com/shazamio/ShazamIO)
-calculează amprenta audio și o trimite către Shazam. Browserul nu trimite
-fișiere sau URL-uri. Ascultarea, reconectarea SSE și expirarea rezultatului
-nu declanșează identificări. Nu există reîncercări automate.
+La apăsare, playerul face un singur `POST /api/identify?station=kiss-fm`
+(exemplu pentru Kiss FM). [Funcția Python](api/identify.py) acceptă numai
+ID-uri din [catalog](src/stations.json). Citește aproximativ 12 secunde de
+MP3 sau AAC direct de la post și păstrează doar cadrele AAC complete. Pentru
+FIP, redarea rămâne pe HLS, iar identificarea folosește
+[fluxul MP3 al aceluiași post](https://developers.radiofrance.fr/doc/tutorial-by-example/list-brands).
+[ShazamIO](https://github.com/shazamio/ShazamIO) calculează amprenta audio
+și o trimite către Shazam. Browserul nu trimite fișiere sau URL-uri.
+Ascultarea, reconectarea SSE și expirarea rezultatului nu declanșează
+identificări. Nu există reîncercări automate.
 
-Pe același proces Python, cererile simultane împart identificarea. Rezultatul
-poate fi refolosit până la 30 de secunde de la începutul capturii. Alte
+O potrivire apare timp de un minut în player, în titlul filei și în
+comenzile media. **Salvează pe** deschide meniul obișnuit. Dacă postul
+anunță între timp o piesă, datele lui au prioritate. Pauza și schimbarea
+postului anulează cererea în browser. Funcția Python poate termina operația
+deja începută.
+
+Cererile simultane pentru același post împart identificarea în cadrul
+aceluiași proces Python. Rezultatul poate fi refolosit până la 30 de secunde de la începutul capturii. Alte
 instanțe pot face cereri independente. ShazamIO este un client neoficial,
 fără cheie API. Accesul poate fi limitat sau întrerupt. Vezi
 [termenii Apple, secțiunea F](https://www.apple.com/legal/internet-services/itunes/ro/terms.html).
@@ -107,7 +115,7 @@ separat de Vite, cu Python 3.12 sau mai nou.
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m unittest discover -s server
-.venv/bin/python api/identify-pro-b.py
+.venv/bin/python api/identify.py
 ```
 
 Local, Vite redirecționează doar ruta de identificare la `127.0.0.1:8765`.
@@ -125,7 +133,8 @@ săgețile și îl închizi cu Escape sau apăsând în afară. Piesa aleasă r�
 Doar la deschiderea [meniului](src/js/songSearch.ts), browserul caută coperta
 direct la sursă, fără să treacă prin API-ul Coji sau Vercel. Pentru Kiss FM,
 Magic FM, Rock FM și FIP, consultă datele publice ale postului. Pentru celelalte
-posturi, trimite artistul și titlul la [iTunes Search API](https://performance-partners.apple.com/search-api)
+posturi și pentru piesele identificate manual, trimite artistul și titlul
+la [iTunes Search API](https://performance-partners.apple.com/search-api)
 pentru România. Dacă ambele se potrivesc și piesa e disponibilă în magazin,
 afișează coperta alături de [butonul oficial iTunes](https://www.apple.com/ph/itunes/link/)
 care deschide piesa respectivă. Dacă textul nu încape lângă copertă, meniul

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 
-const STREAM_URL_RE = /live\.kissfm|europafm|digifm|magicfm|virginradio|srr\.ro|profm|rockfm|guerrillaradio|nationalfm|dancefm|radiovibefm|radioprob|vanillaradio|radiofrance|\/accs3\/fip\/test-tone-\d+\.ts/;
+const STREAM_URL_RE = /live\.kissfm|europafm|digifm|magicfm|virginradio|srr\.ro|profm|urbanfm|rockfm|guerrillaradio|nationalfm|dancefm|radiovibefm|radioprob|vanillaradio|radiofrance|\/accs3\/fip\/test-tone-\d+\.ts/;
 const SOUND_URL_RE = /\/sounds\/(?:loading-low|error-low)\.mp3(?:\?.*)?$/;
 const SOUND_CACHE_NAME = 'radio-sounds-v2';
 const HLS_TEST_SEGMENT = Buffer.from(
@@ -248,7 +248,7 @@ test.describe('Radio Player E2E', () => {
     await expect(status.getByText(title)).toBeVisible();
     await expect(page).toHaveTitle(`Kiss FM | A & B – ${title}`);
     await c.nextButton.click();
-    await expect(status).toHaveText('', { useInnerText: true });
+    await expect(status.getByRole('button', { name: 'Ce piesă e?' })).toBeVisible();
     await expect(page).toHaveTitle('Europa FM');
     await expectMediaInfo(page, 'Europa FM', 'Coji Radio Player');
     await expect.poll(() => requests).toEqual(['kiss-fm', 'kiss-fm', 'europa-fm']);
@@ -455,6 +455,74 @@ test.describe('Radio Player E2E', () => {
     await expect(dialog).toBeHidden();
   });
 
+  test('offers identification for every playing station without metadata, only on click', async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.clock.install();
+    await mockStreams(page);
+    const stations = JSON.parse(readFileSync('src/stations.json', 'utf8'));
+    const attempts = [];
+    await page.route('**/api/identify?*', route => {
+      attempts.push(new URL(route.request().url()).searchParams.get('station'));
+      return route.fulfill({ json: { title: 'Piesa', artist: 'Artist' } });
+    });
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    const button = page.getByRole('button', { name: 'Ce piesă e?' });
+    const c = ui(page);
+    for (const [index, station] of stations.entries()) {
+      await (index ? c.nextButton : c.playButton).click();
+      await expect(page).toHaveTitle(station.name);
+      await expect(c.pauseButton).toBeVisible();
+      await page.clock.fastForward(1600);
+      await expect(button).toBeVisible();
+      expect(attempts).toHaveLength(index);
+      await button.click();
+      await expect(page).toHaveTitle(station.name + ' | Artist – Piesa');
+      await expect(button).toBeHidden();
+    }
+    expect(attempts).toEqual(stations.map(station => station.id));
+  });
+
+  test('prefers broadcast metadata over a pending lookup and a manual match', async ({ page }) => {
+    await mockStreams(page);
+    await page.clock.install();
+    await page.addInitScript(() => {
+      window.EventSource = class {
+        constructor() { window.sendSong = song => this.onmessage({ data: JSON.stringify(song) }); }
+        close() {}
+      };
+    });
+    let attempts = 0;
+    await page.route('**/api/identify?station=europa-fm', route => {
+      if (++attempts === 2) return route.fulfill({ json: { artist: 'A', title: 'B' } });
+    });
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    await ui(page).nextButton.click();
+    await page.waitForFunction(() => !!window.sendSong);
+    const button = page.getByRole('button', { name: 'Ce piesă e?' });
+    await expect(button).toBeHidden();
+    await page.clock.fastForward(1600);
+    const pending = page.waitForRequest('**/api/identify?station=europa-fm');
+    await button.click();
+    await pending;
+    const cancelled = page.waitForEvent('requestfailed', r => r.url().includes('/api/identify?'));
+    await page.evaluate(() => window.sendSong({ artist: 'Post', title: 'Prima' }));
+    await cancelled;
+    await expect(page).toHaveTitle('Europa FM | Post – Prima');
+    await expect(button).toBeHidden();
+    await page.evaluate(() => window.sendSong(null));
+    await button.click();
+    await expect(page).toHaveTitle('Europa FM | A – B');
+    await page.evaluate(() => window.sendSong(null));
+    await expect(page).toHaveTitle('Europa FM | A – B');
+    await page.evaluate(() => window.sendSong({ artist: 'Post', title: 'A doua' }));
+    await page.clock.fastForward(61_000);
+    await expect(page).toHaveTitle('Europa FM | Post – A doua');
+    await expect(button).toBeHidden();
+    expect(attempts).toBe(2);
+  });
+
   test('identifies Pro-B only on demand and expires the match without another lookup', async ({ page }) => {
     await page.clock.install();
     await mockStreams(page);
@@ -463,7 +531,7 @@ test.describe('Radio Player E2E', () => {
       body: 'retry: 120000\ndata: null\n\n',
     }));
     let attempts = 0;
-    await page.route('**/api/identify-pro-b', route => {
+    await page.route('**/api/identify?station=radio-pro-b-romania', route => {
       attempts++;
       expect(route.request().method()).toBe('POST');
       expect(route.request().postData()).toBeNull();
@@ -505,7 +573,7 @@ test.describe('Radio Player E2E', () => {
       contentType: 'text/event-stream', body: 'retry: 120000\ndata: null\n\n',
     }));
     let attempts = 0;
-    await page.route('**/api/identify-pro-b', route => {
+    await page.route('**/api/identify?station=radio-pro-b-romania', route => {
       if (++attempts === 1) return route.fulfill({ contentType: 'application/json', body: 'null' });
       if (attempts === 2) return route.fulfill({ status: 429 });
     });
@@ -524,13 +592,14 @@ test.describe('Radio Player E2E', () => {
     await page.clock.fastForward(30_001);
     await expect(button).toBeEnabled();
     expect(attempts).toBe(2);
-    const cancelled = page.waitForEvent('requestfailed', r => r.url().endsWith('/api/identify-pro-b'));
+    const cancelled = page.waitForEvent('requestfailed', r => r.url().endsWith('/api/identify?station=radio-pro-b-romania'));
     await button.click();
     await expect(page.getByRole('button', { name: 'Identific piesa…' })).toBeDisabled();
     await c.prevButton.click();
     await cancelled;
     await expect(page).toHaveTitle('Radio România Muzical');
-    await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
+    await expect(button).toBeVisible();
+    await expect(button).toBeEnabled();
     expect(attempts).toBe(3);
   });
 
@@ -617,7 +686,7 @@ test.describe('Radio Player E2E', () => {
     await expect(status).toContainText('Piesa 3');
     await expect(page).toHaveTitle('Europa FM | Artist – Piesa 3');
     await page.evaluate(() => window.sources[0].send(null));
-    await expect(status).toHaveText('', { useInnerText: true });
+    await expect(status).toHaveText('Ce piesă e?', { useInnerText: true });
     await expect(page).toHaveTitle('Europa FM');
     await expectMediaInfo(page, 'Europa FM', 'Coji Radio Player');
     await setHidden(true);
@@ -650,7 +719,7 @@ test.describe('Radio Player E2E', () => {
     const failed = page.waitForResponse('**/api/now-playing?station=digi-fm');
     await c.nextButton.click();
     await failed;
-    await expect(status).toHaveText('', { useInnerText: true });
+    await expect(status.getByRole('button', { name: 'Ce piesă e?' })).toBeVisible();
     await expect(c.pauseButton).toBeVisible();
     await expect(c.errorMsg).toBeHidden();
   });

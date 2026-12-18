@@ -1,7 +1,7 @@
 {
   "fluid": true,
   "functions": {
-    "api/identify-pro-b.py": {
+    "api/identify.py": {
       "maxDuration": 30
     },
     "api/now-playing.ts": {
