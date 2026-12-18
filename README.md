@@ -53,6 +53,11 @@ doar datele postului, fără microfon.
   secunde. Pentru restul, urmărește schimbările ICY și consultă sursa publică
   doar dacă lipsește titlul. O eroare de metadate lasă redarea să continue.
 
+La **Radio Pro-B**, [titlul curent](https://live.radioprob.ro/8888/currentsong?sid=1)
+este adesea doar `www.radioprob.ro`. Playerul ignoră adresa și lasă locul gol
+până când postul transmite un artist și un titlu. Nu preia piese vechi din
+[istoric](https://live.radioprob.ro/8888/played?sid=1).
+
 Vite înregistrează [ruta](api/now-playing.ts) pentru `npm run dev` și `npm start`
 după build. Publicarea exclusivă a directorului `dist/` nu include ruta SSE.
 Service worker-ul exclude API-ul din cache.
@@ -74,9 +79,11 @@ artist și titlu într-o filă nouă. Redarea radio rămâne independentă.
 Doar la deschiderea [meniului](src/js/songSearch.ts), browserul caută coperta
 direct la sursă, fără să treacă prin API-ul Coji sau Vercel. Pentru Kiss FM,
 Magic FM, Rock FM și FIP, consultă datele publice ale postului. Pentru celelalte
-posturi, trimite artistul și titlul la [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API/Search/RecordingSearch)
-și încarcă imaginea de la [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API)
-doar dacă ambele se potrivesc. Ultimul rezultat se refolosește timp de un minut.
+posturi, trimite artistul și titlul la [iTunes Search API](https://performance-partners.apple.com/search-api)
+pentru România. Dacă ambele se potrivesc și piesa e disponibilă în magazin,
+afișează coperta alături de [butonul oficial iTunes](https://www.apple.com/ph/itunes/link/)
+care deschide piesa respectivă. Fiecare filă face cel mult o căutare iTunes
+la trei secunde și refolosește ultimul rezultat timp de un minut.
 Dacă lipsește coperta sau serviciul este ocupat, nota muzicală rămâne vizibilă
 și toate cele trei linkuri funcționează în continuare.
 

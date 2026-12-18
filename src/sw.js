@@ -4,7 +4,7 @@ import { streamWithTitles } from './js/icyStream';
 // Bump APP_CACHE version when static files change to force re-cache.
 // Bump SOUND_CACHE version when sound files change.
 
-const APP_CACHE_NAME = 'radio-app-v9';
+const APP_CACHE_NAME = 'radio-app-v10';
 const CACHE_NAME = 'radio-images-v3';
 const SOUND_CACHE_NAME = 'radio-sounds-v2';
 const MAX_CACHED_IMAGES = 30;
@@ -22,6 +22,7 @@ const APP_SHELL = [
   './images/favicon.svg',
   './images/favicon.png',
   './images/logo.png',
+  './images/itunes-badge.png',
   './images/icons/icon-192x192.png',
   './images/icons/icon-512x512.png',
   './images/icons/maskable-192x192.png',

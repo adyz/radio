@@ -3,14 +3,15 @@ import { artworkFeeds, matchesTrack, type RadioTrack } from './radioTrack';
 
 const dialog = el<HTMLDialogElement>('songSearch');
 const cover = el('searchCover');
+const store = el<HTMLAnchorElement>('itunesStore');
 
-type Recording = {
-  title: string;
-  'artist-credit': { name: string; joinphrase?: string }[];
-  releases?: { 'release-group'?: { id: string; 'primary-type'?: string; 'secondary-types'?: string[] } }[];
+type Artwork = { src: string; storeUrl?: string };
+type StoreTrack = {
+  kind: string; artistName: string; trackName: string; trackPrice: number;
+  collectionId: number; trackId: number; artworkUrl100: string;
 };
 
-async function findCover(station: string, song: RadioTrack) {
+async function findCover(station: string, song: RadioTrack): Promise<Artwork | undefined> {
   const options = { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(5000) } as const;
   const feed = artworkFeeds[station];
   if (feed) {
@@ -21,40 +22,35 @@ async function findCover(station: string, song: RadioTrack) {
       type Step = { embedType: string; highlightedArtists?: string[]; authors: string; title: string; visual: string };
       const step = Object.values<Step>(data.steps).find(s => s.embedType === 'song' &&
         matchesTrack(song, s.title, s.highlightedArtists?.join(', ') ?? s.authors));
-      if (step?.visual?.startsWith('https://www.radiofrance.fr/')) return step.visual;
+      if (step?.visual?.startsWith('https://www.radiofrance.fr/')) return { src: step.visual };
     } else {
       const item = data.data.find((row: { stream_id: number }) => row.stream_id === 1)?.track;
       const url = item?.cover?.url;
       if (item?.is_song === true && matchesTrack(song, item.title, item.artist) &&
-          typeof url === 'string' && url.startsWith(new URL(feed).origin + '/') && !url.includes('/defaults/')) return url;
+          typeof url === 'string' && url.startsWith(new URL(feed).origin + '/') && !url.includes('/defaults/')) return { src: url };
     }
     return;
   }
 
-  // For other stations, look up an exact artist/title match from the browser.
-  const quote = (text: string) => '"' + text.replace(/["\\]/g, '\\$&') + '"';
+  // Only display iTunes artwork alongside a link to that exact song in the store.
   const params = new URLSearchParams({
-    query: 'recording:' + quote(song.title) + ' AND artist:' + quote(song.artist) +
-      ' AND status:official AND (release:' + quote(song.title) + '^4 OR primarytype:Album OR primarytype:Single OR primarytype:EP)',
-    fmt: 'json', limit: '8',
+    term: song.artist + ' ' + song.title, country: 'ro', media: 'music', entity: 'song', limit: '20',
   });
-  const response = await fetch('https://musicbrainz.org/ws/2/recording?' + params, options);
+  const response = await fetch('https://itunes.apple.com/search?' + params, options);
   if (!response.ok) return;
-  const { recordings }: { recordings: Recording[] } = await response.json();
-  for (const recording of recordings) {
-    const credit = recording['artist-credit'].map(a => a.name + (a.joinphrase ?? '')).join('');
-    if (!matchesTrack(song, recording.title, credit)) continue;
-    for (const release of recording.releases ?? []) {
-      const group = release['release-group'];
-      if (!group || group['secondary-types']?.length || !/^[a-f0-9-]{36}$/i.test(group.id)) continue;
-      if (['Album', 'Single', 'EP'].includes(group['primary-type'] ?? '')) {
-        return 'https://coverartarchive.org/release-group/' + group.id + '/front-250';
-      }
-    }
-  }
+  const { results }: { results: StoreTrack[] } = await response.json();
+  const match = results.find(item => item.kind === 'song' && item.trackPrice > 0 &&
+    matchesTrack(song, item.trackName, item.artistName) &&
+    Number.isSafeInteger(item.collectionId) && Number.isSafeInteger(item.trackId) &&
+    /^https:\/\/[\w.-]+\.mzstatic\.com\//.test(item.artworkUrl100));
+  if (!match) return;
+  return {
+    src: match.artworkUrl100,
+    storeUrl: `https://itunes.apple.com/ro/album/id${match.collectionId}?i=${match.trackId}&app=itunes`,
+  };
 }
 
-let lastSearch: { id: string; result: Promise<string | undefined>; time: number } | undefined;
+let lastSearch: { id: string; result: Promise<Artwork | undefined>; time: number } | undefined;
 let nextCatalogLookup = 0;
 
 export async function showSongSearch(station: string, song: RadioTrack) {
@@ -65,11 +61,13 @@ export async function showSongSearch(station: string, song: RadioTrack) {
   el<HTMLAnchorElement>('searchSpotify').href = 'https://open.spotify.com/search/' + term;
   el<HTMLAnchorElement>('searchYouTube').href = 'https://www.youtube.com/results?search_query=' + term;
   el<HTMLAnchorElement>('searchApple').href = 'https://music.apple.com/search?term=' + term;
+  store.hidden = true;
+  store.removeAttribute('href');
   const image = new Image();
   image.alt = '';
   image.hidden = true;
   image.referrerPolicy = 'no-referrer';
-  image.className = 'absolute inset-0 size-full object-cover';
+  image.className = 'absolute inset-0 size-full object-contain';
   image.onload = () => { image.hidden = false; };
   cover.querySelector('img')?.remove();
   cover.append(image);
@@ -81,12 +79,17 @@ export async function showSongSearch(station: string, song: RadioTrack) {
   if (!lastSearch || lastSearch.id !== id || time - lastSearch.time > 60_000) {
     if (!artworkFeeds[station]) {
       if (time < nextCatalogLookup) return;
-      nextCatalogLookup = time + 1000;
+      nextCatalogLookup = time + 3000; // Apple allows approximately 20 searches per minute.
     }
     lastSearch = { id, time, result: findCover(station, song).catch(() => undefined) };
   }
-  const url = await lastSearch.result;
-  if (url && image.isConnected && dialog.open) image.src = url;
+  const artwork = await lastSearch.result;
+  if (!artwork || !image.isConnected || !dialog.open) return;
+  if (artwork.storeUrl) {
+    store.href = artwork.storeUrl;
+    store.hidden = false;
+  }
+  image.src = artwork.src;
 }
 
 dialog.addEventListener('click', event => {

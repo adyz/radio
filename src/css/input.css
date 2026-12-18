@@ -43,15 +43,15 @@
     font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
   }
 
-  #songSearch a {
+  #songServices a {
     @apply flex items-center gap-3 h-13 px-3 rounded-xl font-medium hover:bg-Border/50 active:bg-Border;
   }
 
-  #songSearch a svg {
+  #songServices a svg {
     @apply size-6;
   }
 
-  #songSearch a::after {
+  #songServices a::after {
     content: "↗" / "";
     @apply ml-auto text-lg text-Brown/60;
   }

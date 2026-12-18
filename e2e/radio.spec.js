@@ -268,7 +268,8 @@ test.describe('Radio Player E2E', () => {
     const dialog = page.getByRole('dialog', { name: 'Caută piesa' });
     expect(requests).toEqual([]);
     await button.press('Enter');
-    await expect(dialog.locator('img')).toBeVisible();
+    await expect(dialog.locator('#searchCover img')).toBeVisible();
+    await expect(dialog.locator('#itunesStore')).toBeHidden();
     expect(requests).toEqual(['https://api.kissfm.ro/api/v2/now-playing', image]);
     await page.keyboard.press('Escape');
     await expect(button).toBeFocused();
@@ -290,39 +291,68 @@ test.describe('Radio Player E2E', () => {
     await expect(ui(page).pauseButton).toBeVisible();
   });
 
-  test('requests only matching artwork directly and keeps links usable if the image fails', async ({ page }) => {
+  test('loads matching iTunes artwork and the store link only when the song is opened', async ({ page }) => {
     await mockStreams(page);
     const song = { artist: 'Artist', title: 'Titlu' };
     let apiRequests = 0;
     await page.route('**/api/**', route => { apiRequests++; return songEvent(route, song); });
     const lookups = [];
-    await page.route('https://musicbrainz.org/**', route => {
-      lookups.push(new URL(route.request().url()).searchParams.get('query'));
-      const recording = (name, id) => ({
-        title: song.title, 'artist-credit': [{ name }],
-        releases: [{ 'release-group': { id, 'primary-type': 'Single' } }],
-      });
-      return route.fulfill({ json: { recordings: [
-        recording('Alt artist', '11111111-2222-3333-4444-555555555555'),
-        recording(song.artist, '48140466-cff6-3222-bd55-63c27e43190d'),
+    const artworkUrl100 = 'https://is1-ssl.mzstatic.com/image/cover.jpg';
+    await page.route('https://itunes.apple.com/search?*', route => {
+      lookups.push(Object.fromEntries(new URL(route.request().url()).searchParams));
+      const item = {
+        kind: 'song', artistName: song.artist, trackName: song.title, trackPrice: 3.99,
+        collectionId: 123, trackId: 456, artworkUrl100,
+      };
+      return route.fulfill({ json: { results: [
+        { ...item, artistName: 'Alt artist', trackId: 1 },
+        { ...item, trackName: 'Titlu (Live)', trackId: 2 },
+        { ...item, artworkUrl100: 'https://example.com/image.jpg', trackId: 3 },
+        item,
       ] } });
     });
-    const images = [];
-    await page.route('https://coverartarchive.org/**', route => { images.push(route.request().url()); return route.abort(); });
+    await page.route(artworkUrl100, route => route.fulfill({ path: 'src/public/images/logo.png' }));
     await page.goto('/');
     await ui(page).nextButton.click();
     const trigger = page.getByRole('button', { name: /Caută piesa/ });
     await expect(trigger).toBeVisible();
     expect(lookups).toEqual([]);
     await trigger.click();
-    await expect.poll(() => lookups).toEqual([expect.stringContaining('recording:"Titlu" AND artist:"Artist"')]);
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.locator('#searchCover img')).toBeVisible();
+    expect(lookups).toEqual([expect.objectContaining({ term: 'Artist Titlu', country: 'ro', entity: 'song' })]);
+    await expect(dialog.getByRole('link')).toHaveCount(4);
+    await expect(dialog.getByRole('link', { name: /iTunes Store/ })).toHaveAttribute('href',
+      'https://itunes.apple.com/ro/album/id123?i=456&app=itunes');
+    await dialog.getByRole('button', { name: 'Închide' }).click();
+    await trigger.click();
+    await expect(dialog.locator('#itunesStore')).toBeVisible();
+    expect(lookups).toHaveLength(1);
+    expect(apiRequests).toBe(1);
+    await page.keyboard.press('Escape');
+    song.title = 'Piesă nouă';
+    await ui(page).nextButton.click();
+    await expect(trigger).toContainText(song.title);
+    await trigger.click();
+    await expect(dialog.locator('#itunesStore')).toBeHidden();
+    await expect(dialog.locator('#searchCover img')).toBeHidden();
+    await expect(dialog.getByRole('link')).toHaveCount(3);
+    expect(lookups).toHaveLength(1);
+  });
+
+  test('keeps all three searches usable when iTunes is unavailable', async ({ page }) => {
+    await mockStreams(page);
+    await page.route('**/api/now-playing?*', route => songEvent(route, { artist: 'A', title: 'B' }));
+    await page.route('https://itunes.apple.com/search?*', route => route.fulfill({ status: 503 }));
+    await page.goto('/');
+    await ui(page).nextButton.click();
+    const response = page.waitForResponse('https://itunes.apple.com/search?*');
+    await page.getByRole('button', { name: /Caută piesa/ }).click();
+    await response;
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('link')).toHaveCount(3);
-    await expect(dialog.locator('img')).toBeHidden();
-    await dialog.getByRole('button', { name: 'Închide' }).click();
-    await expect(dialog).toBeHidden();
-    await expect.poll(() => images).toEqual(['https://coverartarchive.org/release-group/48140466-cff6-3222-bd55-63c27e43190d/front-250']);
-    expect(apiRequests).toBe(1);
+    await expect(dialog.locator('#searchCover img')).toBeHidden();
+    await expect(dialog.locator('#itunesStore')).toBeHidden();
   });
 
   test('reads ICY music and audio from one request without an API connection', async ({ page }) => {
