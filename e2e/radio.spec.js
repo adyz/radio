@@ -340,6 +340,12 @@ test.describe('Radio Player E2E', () => {
     await expect(dialog.getByRole('link')).toHaveCount(4);
     await expect(dialog.getByRole('link', { name: /iTunes Store/ })).toHaveAttribute('href',
       'https://itunes.apple.com/ro/album/id123?i=456&app=itunes');
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 710 });
+      const cover = await dialog.locator('#searchCover img').boundingBox();
+      const badge = await dialog.locator('#itunesStore img').boundingBox();
+      expect(badge.y + badge.height).toBeCloseTo(cover.y + cover.height);
+    }
     await page.locator('body').click({ position: { x: 10, y: 10 } });
     await expect(dialog).toBeHidden();
     await trigger.click();
