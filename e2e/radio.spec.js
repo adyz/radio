@@ -289,7 +289,14 @@ test.describe('Radio Player E2E', () => {
     await page.keyboard.press('Escape');
     await expect(button).toBeFocused();
     await expect(button).toHaveAttribute('aria-expanded', 'false');
-    await button.click();
+    const title = await button.locator('#trackTitle').boundingBox();
+    const artist = await button.locator('#trackArtist').boundingBox();
+    const dots = button.locator('svg');
+    const icon = await dots.boundingBox();
+    expect(artist.y - title.y - title.height).toBeCloseTo(1);
+    expect(icon.height).toBeGreaterThan(icon.width);
+    expect(icon.y + icon.height / 2).toBeCloseTo((title.y + artist.y + artist.height) / 2);
+    await dots.click();
     await page.evaluate(() => window.sendSong({ title: 'Următoarea', artist: 'C' }));
     await expect(dialog.getByText(song.title)).toBeVisible();
     const term = encodeURIComponent(song.artist + ' ' + song.title);

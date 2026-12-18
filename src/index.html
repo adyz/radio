@@ -125,14 +125,14 @@
         <div id="errorMsg" class="col-start-1 row-start-1 text-Red invisible">Eroare la încărcarea postului radio.</div>
         <div role="status" aria-atomic="true" class="col-start-1 row-start-1 w-full min-w-0">
           <button id="nowPlayingTrack" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="songSearch"
-            class="h-11 max-w-full cursor-pointer rounded-lg">
-            <span class="flex items-center justify-center gap-1.5 pl-[22px]">
-              <span id="trackTitle" class="overflow-hidden whitespace-nowrap text-[17px] leading-5 font-semibold text-Logo"></span>
-              <svg aria-hidden="true" class="shrink-0 fill-Red" width="16" height="4" viewBox="0 0 16 4">
-                <circle cx="2" cy="2" r="1.5"/><circle cx="8" cy="2" r="1.5"/><circle cx="14" cy="2" r="1.5"/>
-              </svg>
+            class="inline-flex h-11 max-w-full cursor-pointer items-center gap-3 rounded-lg pr-1 pl-5">
+            <span class="min-w-0 text-center">
+              <span id="trackTitle" class="block overflow-hidden whitespace-nowrap text-[17px] leading-5 font-semibold text-Logo"></span>
+              <span id="trackArtist" class="mt-px block truncate text-[14px] leading-[17px] font-medium text-Brown/80"></span>
             </span>
-            <span id="trackArtist" class="block truncate mt-[3px] text-[14px] leading-[17px] font-medium text-Brown/80"></span>
+            <svg aria-hidden="true" class="shrink-0 fill-Red" width="4" height="18" viewBox="0 0 4 18">
+              <circle cx="2" cy="2.5" r="1.6"/><circle cx="2" cy="9" r="1.6"/><circle cx="2" cy="15.5" r="1.6"/>
+            </svg>
           </button>
         </div>
       </div>
