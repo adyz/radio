@@ -37,6 +37,11 @@ Artistul apare deasupra titlului în timpul redării. Zona se golește la
 pauză, la schimbarea postului sau când postul nu anunță o piesă. Sunt folosite
 doar datele postului, fără microfon.
 
+Titlul filei urmează formatul **Kiss FM | Coldplay – Yellow**. Când lipsesc
+datele piesei sau redarea e pe pauză, rămâne numele postului. În fundal,
+metadatele ICY citite direct din audio actualizează în continuare titlul.
+Pentru SSE, fila păstrează ultima piesă cunoscută până la revenire.
+
 - **Kiss FM, Magic FM și Rock FM** permit citirea ICY în browser. Când service
   worker-ul controlează pagina, acesta cere metadatele pe conexiunea audio,
   separă blocurile ICY înainte de decodare și trimite titlurile către pagina

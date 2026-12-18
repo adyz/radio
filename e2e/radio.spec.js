@@ -230,11 +230,13 @@ test.describe('Radio Player E2E', () => {
     await expect(status.getByText('A & B')).toBeVisible();
     expect((await c.pauseButton.boundingBox()).y).toBe(y);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-    await expect(page).toHaveTitle('Kiss FM');
+    await expect(page).toHaveTitle(`Kiss FM | A & B – ${title}`);
     await c.pauseButton.click();
     await expect(status).toHaveText('', { useInnerText: true });
+    await expect(page).toHaveTitle('Kiss FM');
     await c.playButton.click();
     await expect(status.getByText(title)).toBeVisible();
+    await expect(page).toHaveTitle(`Kiss FM | A & B – ${title}`);
     await c.nextButton.click();
     await expect(status).toHaveText('', { useInnerText: true });
     await expect(page).toHaveTitle('Europa FM');
@@ -306,6 +308,7 @@ test.describe('Radio Player E2E', () => {
     await prompt.locator('svg').last().click();
     await page.evaluate(() => window.sendSong({ title: 'Următoarea', artist: 'C' }));
     await expect(dialog.getByText(song.title)).toBeVisible();
+    await expect(page).toHaveTitle('Kiss FM | C – Următoarea');
     const term = encodeURIComponent(song.artist + ' ' + song.title);
     const link = name => dialog.getByRole('link', { name });
     await expect(link('Spotify')).toHaveAttribute('href', 'https://open.spotify.com/search/' + term);
@@ -471,6 +474,7 @@ test.describe('Radio Player E2E', () => {
     await c.playButton.click();
     await expect(page.getByRole('status')).toContainText('Direct');
     await expect(page.getByRole('status')).toContainText('Artist');
+    await expect(page).toHaveTitle('Kiss FM | Artist – Direct');
     await page.waitForFunction(() => document.getElementById('player').currentTime > 0.8);
     expect(connections).toBe(1);
     expect(lookups).toBe(0);
@@ -500,16 +504,18 @@ test.describe('Radio Player E2E', () => {
     const status = page.getByRole('status');
     await page.evaluate(() => window.sources[0].send({ title: 'Piesa 1', artist: 'Artist' }));
     await expect(status).toContainText('Piesa 1');
+    await expect(page).toHaveTitle('Europa FM | Artist – Piesa 1');
     await page.clock.fastForward(40_001);
     expect(await page.evaluate(() => window.sources.length)).toBe(1);
     await page.evaluate(() => window.sources[0].send({ title: 'Piesa 2', artist: 'Altul' }));
     await expect(status).toContainText('Piesa 2');
+    await expect(page).toHaveTitle('Europa FM | Altul – Piesa 2');
     const setHidden = hidden => page.evaluate(value => {
       Object.defineProperty(document, 'hidden', { value, configurable: true });
       document.dispatchEvent(new Event('visibilitychange'));
     }, hidden);
     await setHidden(true);
-    await expect(status).toHaveText('', { useInnerText: true });
+    await expect(page).toHaveTitle('Europa FM | Altul – Piesa 2');
     expect(await page.evaluate(() => window.sources[0].closed)).toBe(true);
     await setHidden(false);
     await page.evaluate(() => {
@@ -517,8 +523,10 @@ test.describe('Radio Player E2E', () => {
       window.sources[0].send({ title: 'Expirată', artist: 'Artist' });
     });
     await expect(status).toContainText('Piesa 3');
+    await expect(page).toHaveTitle('Europa FM | Artist – Piesa 3');
     await page.evaluate(() => window.sources[1].send(null));
     await expect(status).toHaveText('', { useInnerText: true });
+    await expect(page).toHaveTitle('Europa FM');
     await c.pauseButton.click();
     await expect(c.playButton).toBeVisible();
     expect(await page.evaluate(() => window.sources[1].closed)).toBe(true);
