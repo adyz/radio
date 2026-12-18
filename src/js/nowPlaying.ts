@@ -2,7 +2,8 @@ import stations from '../stations.json';
 import { el, radioSelect } from './dom';
 import type { RadioState } from './radioCore';
 import { parseStreamTitle, type RadioTrack } from './radioTrack';
-import { showSongSearch } from './songSearch';
+import { initSelector } from './selector';
+import { populateSongSearch } from './songSearch';
 
 const label = el('nowPlayingTrack');
 const title = el('trackTitle');
@@ -51,9 +52,11 @@ function fitLines() {
     line.style.fontSize = '';
     if (line.scrollWidth > line.clientWidth) {
       const size = parseFloat(getComputedStyle(line).fontSize);
-      line.style.fontSize = size * Math.max(0.75, line.clientWidth / line.scrollWidth) + 'px';
+      // Leave room for glyph rounding when the browser scales the font.
+      line.style.fontSize = size * Math.max(0.75, (line.clientWidth - 4) / line.scrollWidth) + 'px';
     }
   }
+  title.toggleAttribute('data-clipped', title.scrollWidth > title.clientWidth);
 }
 
 function render(songTitle = '', songArtist = '') {
@@ -61,14 +64,14 @@ function render(songTitle = '', songArtist = '') {
   label.hidden = !songTitle || !songArtist;
   title.textContent = songTitle;
   artist.textContent = songArtist;
-  label.title = label.hidden ? '' : 'Caută piesa „' + songTitle + '” — ' + songArtist;
-  label.setAttribute('aria-label', label.title);
+  label.setAttribute('aria-label', label.hidden ? '' : 'Caută piesa „' + songTitle + '” — ' + songArtist);
   fitLines();
 }
 
-label.addEventListener('click', () => {
+initSelector(el('songSearch'), [label], () => {
   if (playingId && title.textContent && artist.textContent) {
-    void showSongSearch(playingId, { title: title.textContent, artist: artist.textContent });
+    void populateSongSearch(playingId, { title: title.textContent, artist: artist.textContent });
+    return el('searchSpotify');
   }
 });
 

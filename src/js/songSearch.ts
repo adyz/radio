@@ -1,7 +1,7 @@
 import { el } from './dom';
 import { artworkFeeds, matchesTrack, type RadioTrack } from './radioTrack';
 
-const dialog = el<HTMLDialogElement>('songSearch');
+const panel = el('songSearch');
 const cover = el('searchCover');
 const store = el<HTMLAnchorElement>('itunesStore');
 
@@ -53,8 +53,8 @@ async function findCover(station: string, song: RadioTrack): Promise<Artwork | u
 let lastSearch: { id: string; result: Promise<Artwork | undefined>; time: number } | undefined;
 let nextCatalogLookup = 0;
 
-export async function showSongSearch(station: string, song: RadioTrack) {
-  // Keep the selected song even if the radio advances while the dialog is open.
+export async function populateSongSearch(station: string, song: RadioTrack) {
+  // Keep the selected song even if the radio advances while the panel is open.
   el('searchTitle').textContent = song.title;
   el('searchArtist').textContent = song.artist;
   const term = encodeURIComponent(song.artist + ' ' + song.title);
@@ -71,7 +71,6 @@ export async function showSongSearch(station: string, song: RadioTrack) {
   image.onload = () => { image.hidden = false; };
   cover.querySelector('img')?.remove();
   cover.append(image);
-  dialog.showModal();
 
   // Reuse a pending or recent lookup. The built-in note stays visible on any failure.
   const time = Date.now();
@@ -84,15 +83,10 @@ export async function showSongSearch(station: string, song: RadioTrack) {
     lastSearch = { id, time, result: findCover(station, song).catch(() => undefined) };
   }
   const artwork = await lastSearch.result;
-  if (!artwork || !image.isConnected || !dialog.open) return;
+  if (!artwork || !image.isConnected || panel.classList.contains('hidden')) return;
   if (artwork.storeUrl) {
     store.href = artwork.storeUrl;
     store.hidden = false;
   }
   image.src = artwork.src;
 }
-
-dialog.addEventListener('click', event => {
-  const target = event.target as Element;
-  if (target === dialog || target.closest('a,button')) dialog.close();
-});

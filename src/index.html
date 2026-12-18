@@ -77,16 +77,28 @@
         <svg fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" shape-rendering="geometricPrecision" viewBox="0 0 24 24" height="24" width="24" style="color: currentcolor;"><path d="M17 8.517L12 3 7 8.517m0 6.963l5 5.517 5-5.517"></path></svg>
       </button>
 
-        <!-- this will be cloned inside -->
-        <button id="new_selector__button_example" type="button" class="hidden w-full text-Brown py-4 text-md hover:bg-Red/20 active:bg-Red/20 border-0 border-b border-Border/50">Example</button>
+        <button id="new_selector__button_example" type="button" class="hidden selector-row"></button>
 
-        <div id="new_selector__content"
-          role="listbox"
-          aria-label="Posturi de radio"
-          class="hidden flex overflow-auto flex-col absolute top-0 left-0 w-full h-82 shadow-2xl border border-Border bg-White overscroll-contain rounded-3xl [scrollbar-width:thin]">
-          
-          
-          
+        <div id="new_selector__content" class="hidden selector-panel" role="listbox" aria-label="Posturi de radio"></div>
+
+        <div id="songSearch" class="hidden selector-panel" role="dialog" aria-label="Caută piesa" aria-describedby="searchTitle searchArtist">
+          <div class="flex flex-1 items-center justify-center gap-3 px-3 py-1 border-b border-Border/50">
+            <div id="searchCover" class="relative grid size-16 sm:size-20 shrink-0 place-items-center rounded-xl bg-Bg text-Red" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M9 4 21 2v14a3.5 3.5 0 1 1-2-3.16V7L11 8.33V18a3.5 3.5 0 1 1-2-3.16Z"/>
+              </svg>
+            </div>
+            <div class="min-w-0">
+              <p id="searchTitle" class="line-clamp-3 text-base font-semibold leading-[19px] wrap-anywhere"></p>
+              <p id="searchArtist" class="line-clamp-2 mt-1 text-sm leading-[17px] text-Brown/80 wrap-anywhere"></p>
+              <a id="itunesStore" hidden class="mt-2 block w-fit" target="_blank" rel="noopener noreferrer">
+                <img src="./images/itunes-badge.png" width="110" height="40" alt="Deschide piesa în iTunes Store">
+              </a>
+            </div>
+          </div>
+          <a id="searchSpotify" class="selector-row" target="_blank" rel="noopener noreferrer">Spotify</a>
+          <a id="searchYouTube" class="selector-row" target="_blank" rel="noopener noreferrer">YouTube</a>
+          <a id="searchApple" class="selector-row" target="_blank" rel="noopener noreferrer">Apple Music</a>
         </div>
       </div>
 
@@ -112,15 +124,15 @@
         <div id="loadingMsg" class="col-start-1 row-start-1 text-Brown invisible">Se încarcă...</div>
         <div id="errorMsg" class="col-start-1 row-start-1 text-Red invisible">Eroare la încărcarea postului radio.</div>
         <div role="status" aria-atomic="true" class="col-start-1 row-start-1 w-full min-w-0">
-          <button id="nowPlayingTrack" type="button" hidden aria-haspopup="dialog" aria-controls="songSearch"
-            class="w-full h-11 rounded-xl cursor-pointer hover:bg-Red/5 active:bg-Red/10">
-            <span id="trackTitle" class="block truncate text-[17px] leading-5 font-semibold text-Logo"></span>
-            <span class="mt-[3px] flex items-center justify-center gap-1.5 text-Brown/80">
-              <span id="trackArtist" class="truncate text-[14px] leading-[17px] font-medium"></span>
-              <svg aria-hidden="true" class="size-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-                <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
+          <button id="nowPlayingTrack" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="songSearch"
+            class="h-11 max-w-full cursor-pointer rounded-lg">
+            <span class="flex items-center justify-center gap-1.5 pl-[22px]">
+              <span id="trackTitle" class="overflow-hidden whitespace-nowrap text-[17px] leading-5 font-semibold text-Logo"></span>
+              <svg aria-hidden="true" class="shrink-0 fill-Red" width="16" height="4" viewBox="0 0 16 4">
+                <circle cx="2" cy="2" r="1.5"/><circle cx="8" cy="2" r="1.5"/><circle cx="14" cy="2" r="1.5"/>
               </svg>
             </span>
+            <span id="trackArtist" class="block truncate mt-[3px] text-[14px] leading-[17px] font-medium text-Brown/80"></span>
           </button>
         </div>
       </div>
@@ -169,54 +181,6 @@
     </div>
 
   </main>
-
-  <dialog id="songSearch" aria-labelledby="searchHeading" aria-describedby="searchTitle searchArtist"
-    class="m-auto w-[min(22rem,90vw)] rounded-3xl border border-Border bg-White text-Logo shadow-2xl backdrop:bg-black/35 backdrop:backdrop-blur-sm">
-    <div class="p-4 text-left">
-      <div class="flex items-center justify-between pl-2 -mt-2 -mr-2">
-        <h2 id="searchHeading" class="text-sm font-semibold text-Brown/80">Caută piesa</h2>
-        <button type="button" aria-label="Închide" class="grid size-11 place-items-center rounded-full cursor-pointer hover:bg-Border/60">
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-            <path d="m4 4 12 12M4 16 16 4"/>
-          </svg>
-        </button>
-      </div>
-      <div class="flex items-center gap-3 px-2 pt-1 pb-5 border-b border-Border">
-        <div id="searchCover" class="relative grid size-20 shrink-0 place-items-center rounded-xl bg-Bg text-Red" aria-hidden="true">
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M9 4 21 2v14a3.5 3.5 0 1 1-2-3.16V7L11 8.33V18a3.5 3.5 0 1 1-2-3.16Z"/>
-          </svg>
-        </div>
-        <div class="min-w-0">
-          <p id="searchTitle" class="line-clamp-2 text-lg font-semibold leading-tight wrap-anywhere"></p>
-          <p id="searchArtist" class="line-clamp-2 mt-1 text-sm text-Brown/80 wrap-anywhere"></p>
-          <a id="itunesStore" hidden class="mt-2 block w-fit" target="_blank" rel="noopener noreferrer">
-            <img src="./images/itunes-badge.png" width="110" height="40" alt="Deschide piesa în iTunes Store">
-          </a>
-        </div>
-      </div>
-      <div id="songServices" class="pt-2">
-        <a id="searchSpotify" target="_blank" rel="noopener noreferrer">
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="12" fill="#1ed760"/>
-            <g stroke="#111" stroke-linecap="round">
-              <path d="M5 8.8q7-2.2 14 1.1" stroke-width="2.2"/><path d="M6 12.3q6.3-1.8 11.7 1.1" stroke-width="1.9"/><path d="M7 15.7q5-1.4 9.5.9" stroke-width="1.6"/>
-            </g>
-          </svg>Spotify
-        </a>
-        <a id="searchYouTube" target="_blank" rel="noopener noreferrer">
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <rect y="3.5" width="24" height="17" rx="5" fill="#ff0033"/><path d="m10 8 6.5 4-6.5 4Z" fill="white"/>
-          </svg>YouTube
-        </a>
-        <a id="searchApple" target="_blank" rel="noopener noreferrer">
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <rect width="24" height="24" rx="5.5" fill="#fa2d48"/><path d="M9 6.3 18 4.5v11.6c0 3-5.3 3.4-5.3.5 0-1.5 1.3-2.1 3.9-2.4V8.1L10.4 9.4v8.4c0 3-5.3 3.4-5.3.5 0-1.5 1.3-2.1 3.9-2.4Z" fill="white"/>
-          </svg>Apple Music
-        </a>
-      </div>
-    </div>
-  </dialog>
 
   <audio id="player" class="w-full">
     Browser-ul tău nu suportă tag-ul audio.

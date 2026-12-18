@@ -226,6 +226,7 @@ test.describe('Radio Player E2E', () => {
     const y = (await c.playButton.boundingBox()).y;
     await c.playButton.click();
     await expect(status.getByText(title)).toBeVisible();
+    await expect(page.locator('#trackTitle')).toHaveAttribute('data-clipped', '');
     await expect(status.getByText('A & B')).toBeVisible();
     expect((await c.pauseButton.boundingBox()).y).toBe(y);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
@@ -266,13 +267,28 @@ test.describe('Radio Player E2E', () => {
     await page.evaluate(song => window.sendSong(song), song);
     const button = page.getByRole('button', { name: /Caută piesa/ });
     const dialog = page.getByRole('dialog', { name: 'Caută piesa' });
+    const c = ui(page);
+    await c.stationPicker.click();
+    const bounds = await c.stationList.boundingBox();
+    await page.keyboard.press('Escape');
     expect(requests).toEqual([]);
+    await button.hover();
+    await expect(button).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await button.press('Enter');
+    await expect(page.locator('#nowPlayingTrack')).toHaveAttribute('aria-expanded', 'true');
+    await expect(dialog.getByRole('button')).toHaveCount(0);
+    expect(await dialog.boundingBox()).toEqual(bounds);
+    await expect(dialog.getByRole('link', { name: 'Spotify' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(dialog.getByRole('link', { name: 'YouTube' })).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(dialog.getByRole('link', { name: 'Apple Music' })).toBeFocused();
     await expect(dialog.locator('#searchCover img')).toBeVisible();
     await expect(dialog.locator('#itunesStore')).toBeHidden();
     expect(requests).toEqual(['https://api.kissfm.ro/api/v2/now-playing', image]);
     await page.keyboard.press('Escape');
     await expect(button).toBeFocused();
+    await expect(button).toHaveAttribute('aria-expanded', 'false');
     await button.click();
     await page.evaluate(() => window.sendSong({ title: 'Următoarea', artist: 'C' }));
     await expect(dialog.getByText(song.title)).toBeVisible();
@@ -324,7 +340,8 @@ test.describe('Radio Player E2E', () => {
     await expect(dialog.getByRole('link')).toHaveCount(4);
     await expect(dialog.getByRole('link', { name: /iTunes Store/ })).toHaveAttribute('href',
       'https://itunes.apple.com/ro/album/id123?i=456&app=itunes');
-    await dialog.getByRole('button', { name: 'Închide' }).click();
+    await page.locator('body').click({ position: { x: 10, y: 10 } });
+    await expect(dialog).toBeHidden();
     await trigger.click();
     await expect(dialog.locator('#itunesStore')).toBeVisible();
     expect(lookups).toHaveLength(1);
@@ -353,6 +370,9 @@ test.describe('Radio Player E2E', () => {
     await expect(dialog.getByRole('link')).toHaveCount(3);
     await expect(dialog.locator('#searchCover img')).toBeHidden();
     await expect(dialog.locator('#itunesStore')).toBeHidden();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Tab');
+    await expect(dialog).toBeHidden();
   });
 
   test('reads ICY music and audio from one request without an API connection', async ({ page }) => {

@@ -43,19 +43,6 @@
     font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
   }
 
-  #songServices a {
-    @apply flex items-center gap-3 h-13 px-3 rounded-xl font-medium hover:bg-Border/50 active:bg-Border;
-  }
-
-  #songServices a svg {
-    @apply size-6;
-  }
-
-  #songServices a::after {
-    content: "↗" / "";
-    @apply ml-auto text-lg text-Brown/60;
-  }
-
   :where(
     a,
     button,
@@ -118,5 +105,24 @@
       background-color: Canvas;
       box-shadow: none;
     }
+  }
+}
+
+@layer components {
+  /* Keep the menu dots distinct from an ellipsis on a long track name. */
+  #trackTitle[data-clipped] {
+    mask-image: linear-gradient(to left, transparent, black 1.5em);
+  }
+
+  main:has(.selector-panel:not(.hidden)) #nowPlayingTrack {
+    visibility: hidden;
+  }
+
+  .selector-panel {
+    @apply absolute top-0 left-0 flex h-82 w-full flex-col overflow-auto overscroll-contain rounded-3xl border border-Border bg-White text-Brown shadow-2xl [scrollbar-width:thin];
+  }
+
+  .selector-row {
+    @apply w-full shrink-0 cursor-pointer border-b border-Border/50 py-4 text-center hover:bg-Red/20 active:bg-Red/20;
   }
 }
