@@ -71,12 +71,12 @@ inclusiv între două schimbări de piesă.
 
 ### Caută piesa
 
-Apasă pe artist, titlu sau pe rândul **Găsește piesa pe** pentru a deschide
+Apasă pe artist, titlu sau pe rândul **Salvează pe** pentru a deschide
 meniul cu **Spotify, YouTube și Apple Music**. Meniul folosește
 [același selector](src/js/selector.ts) ca lista de posturi. Navighezi cu
 săgețile și îl închizi cu Escape sau apăsând în afară. Piesa aleasă rămâne
 în meniu chiar dacă postul trece la următoarea. Fiecare căutare se deschide
-într-o filă nouă, fără să întrerupă redarea.
+într-o filă nouă, fără să întrerupă redarea. Salvezi piesa pe platforma aleasă.
 
 Doar la deschiderea [meniului](src/js/songSearch.ts), browserul caută coperta
 direct la sursă, fără să treacă prin API-ul Coji sau Vercel. Pentru Kiss FM,

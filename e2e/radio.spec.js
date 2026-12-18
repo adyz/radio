@@ -265,7 +265,7 @@ test.describe('Radio Player E2E', () => {
     await ui(page).playButton.click();
     await page.waitForFunction(() => window.sendSong !== undefined);
     await page.evaluate(song => window.sendSong(song), song);
-    const button = page.getByRole('button', { name: /Găsește piesa pe/ });
+    const button = page.getByRole('button', { name: /Salvează pe/ });
     const dialog = page.getByRole('dialog', { name: 'Caută piesa' });
     const c = ui(page);
     await c.stationPicker.click();
@@ -294,7 +294,7 @@ test.describe('Radio Player E2E', () => {
     expect(title.y - artist.y - artist.height).toBeCloseTo(1);
     const prompt = button.locator('#trackSearch');
     await expect(button).toHaveAccessibleName(
-      `${song.artist} ${song.title} Găsește piesa pe Spotify, YouTube sau Apple Music`);
+      `${song.artist} ${song.title} Salvează pe Spotify, YouTube sau Apple Music`);
     await expect(prompt.locator('svg')).toHaveCount(3);
     const poster = await c.posterButton.boundingBox();
     const row = await prompt.boundingBox();
@@ -344,7 +344,7 @@ test.describe('Radio Player E2E', () => {
     await page.route(artworkUrl100, route => route.fulfill({ path: 'src/public/images/logo.png' }));
     await page.goto('/');
     await ui(page).nextButton.click();
-    const trigger = page.getByRole('button', { name: /Găsește piesa pe/ });
+    const trigger = page.getByRole('button', { name: /Salvează pe/ });
     await expect(trigger).toBeVisible();
     expect(lookups).toEqual([]);
     await trigger.click();
@@ -384,7 +384,7 @@ test.describe('Radio Player E2E', () => {
     await page.goto('/');
     await ui(page).nextButton.click();
     const response = page.waitForResponse('https://itunes.apple.com/search?*');
-    await page.getByRole('button', { name: /Găsește piesa pe/ }).click();
+    await page.getByRole('button', { name: /Salvează pe/ }).click();
     await response;
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('link')).toHaveCount(3);
