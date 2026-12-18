@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import stations from '../src/stations.json';
-import { subscribe } from '../server/nowPlaying';
+import stations from '../src/stations.json' with { type: 'json' };
+import { subscribe } from '../server/nowPlaying.js';
 
 // Shared by the Vercel function and Vite's development and preview servers.
 export default async function nowPlaying(req: IncomingMessage, res: ServerResponse) {

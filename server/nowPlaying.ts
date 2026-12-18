@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { icyParser } from '../src/js/icy';
-import { parseStreamTitle, type RadioTrack, type Station } from '../src/js/radioTrack';
-import { feeds, parseFeed } from './radioTrack';
+import { icyParser } from '../src/js/icy.js';
+import { parseStreamTitle, type RadioTrack, type Station } from '../src/js/radioTrack.js';
+import { feeds, parseFeed } from './radioTrack.js';
 
 type Listener = (song: RadioTrack | null) => void;
 

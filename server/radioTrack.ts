@@ -1,4 +1,4 @@
-import { track, fromLine, type RadioTrack, type Station } from '../src/js/radioTrack';
+import { track, fromLine, type RadioTrack, type Station } from '../src/js/radioTrack.js';
 
 export const feeds: Record<string, string> = {
   'kiss-fm': 'https://api.kissfm.ro/api/v2/now-playing',
