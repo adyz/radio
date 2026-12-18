@@ -119,8 +119,6 @@ function sync() {
   events = undefined;
   if (!playingId || !navigator.onLine) return render();
   if (streamSong !== undefined) return render(streamSong?.title, streamSong?.artist);
-  // Direct ICY keeps updating the tab. For SSE, keep the last song while disconnected.
-  if (document.hidden) return;
   render();
   const id = playingId;
   if (channel) timer = window.setTimeout(() => listen(id), 750);
@@ -137,7 +135,6 @@ export function updateNowPlaying(state: RadioState) {
   sync();
 }
 
-document.addEventListener('visibilitychange', sync);
 window.addEventListener('offline', sync);
 window.addEventListener('online', sync);
 window.addEventListener('resize', fitLines);

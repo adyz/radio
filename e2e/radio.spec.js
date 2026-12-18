@@ -482,7 +482,7 @@ test.describe('Radio Player E2E', () => {
     await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
   });
 
-  test('keeps one subscription across song changes, closes when hidden and resumes on return', async ({ page }) => {
+  test('updates the background tab title on the same SSE connection until playback pauses', async ({ page }) => {
     const c = ui(page);
     await page.clock.install();
     await mockStreams(page);
@@ -491,6 +491,7 @@ test.describe('Radio Player E2E', () => {
       window.EventSource = class {
         constructor(url) {
           this.url = url;
+          this.closed = false;
           window.sources.push(this);
         }
         close() { this.closed = true; }
@@ -515,21 +516,27 @@ test.describe('Radio Player E2E', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     }, hidden);
     await setHidden(true);
-    await expect(page).toHaveTitle('Europa FM | Altul – Piesa 2');
-    expect(await page.evaluate(() => window.sources[0].closed)).toBe(true);
+    expect(await page.evaluate(() => window.sources[0].closed)).toBe(false);
+    await page.evaluate(() => window.sources[0].send({ title: 'Piesa 3', artist: 'Artist' }));
+    await expect(page).toHaveTitle('Europa FM | Artist – Piesa 3');
     await setHidden(false);
-    await page.evaluate(() => {
-      window.sources[1].send({ title: 'Piesa 3', artist: 'Artist' });
-      window.sources[0].send({ title: 'Expirată', artist: 'Artist' });
-    });
+    expect(await page.evaluate(() => window.sources.length)).toBe(1);
     await expect(status).toContainText('Piesa 3');
     await expect(page).toHaveTitle('Europa FM | Artist – Piesa 3');
-    await page.evaluate(() => window.sources[1].send(null));
+    await page.evaluate(() => window.sources[0].send(null));
     await expect(status).toHaveText('', { useInnerText: true });
     await expect(page).toHaveTitle('Europa FM');
+    await setHidden(true);
     await c.pauseButton.click();
     await expect(c.playButton).toBeVisible();
-    expect(await page.evaluate(() => window.sources[1].closed)).toBe(true);
+    expect(await page.evaluate(() => window.sources[0].closed)).toBe(true);
+    await c.playButton.click();
+    await page.waitForFunction(() => window.sources.length === 2);
+    await page.evaluate(() => {
+      window.sources[1].send({ title: 'Piesa 4', artist: 'Artist' });
+      window.sources[0].send({ title: 'Expirată', artist: 'Artist' });
+    });
+    await expect(page).toHaveTitle('Europa FM | Artist – Piesa 4');
   });
 
   test('switches subscriptions and keeps playing on a metadata error', async ({ page }) => {
