@@ -65,11 +65,6 @@ La pauză sau când lipsesc datele piesei, al doilea rând revine la
   secunde. Pentru restul, urmărește schimbările ICY și consultă sursa publică
   doar dacă lipsește titlul. O eroare de metadate lasă redarea să continue.
 
-La **Radio Pro-B**, [titlul curent](https://live.radioprob.ro/8888/currentsong?sid=1)
-este adesea doar `www.radioprob.ro`. Playerul ignoră adresa și lasă locul gol
-până când postul transmite un artist și un titlu. Nu preia piese vechi din
-[istoric](https://live.radioprob.ro/8888/played?sid=1).
-
 Vite înregistrează [ruta](api/now-playing.ts) pentru `npm run dev` și `npm start`
 după build. Publicarea exclusivă a directorului `dist/` nu include ruta SSE.
 Service worker-ul exclude API-ul din cache.
@@ -80,6 +75,29 @@ cererilor. Funcția închide SSE după 285 de secunde, înainte de
 Browserul se reconectează automat, independent de audio. Cât timp o instanță
 are cereri în curs, consumă din [cota de memorie](https://vercel.com/docs/functions/usage-and-pricing),
 inclusiv între două schimbări de piesă.
+
+### Ce piesă e? · Radio Pro-B
+
+Pro-B transmite adesea doar `www.radioprob.ro` ca [titlu curent](https://live.radioprob.ro/8888/currentsong?sid=1).
+Când lipsesc datele piesei și AudioTag e configurat, apasă **Ce piesă e?**.
+Rezultatul apare timp de un minut în player, în titlul filei și în comenzile
+media. Poți deschide și meniul **Salvează pe**. Dacă postul anunță între timp
+o piesă, informația lui are prioritate. Playerul continuă să redea muzica
+și când identificarea nu găsește nimic.
+
+Pentru activare, generează o cheie în [AudioTag → API keys](https://user.audiotag.info/).
+Setează `AUDIOTAG_API_KEY` în fișierul local `.env` din rădăcina proiectului
+și repornește Vite. Pe Vercel, adaugă aceeași variabilă în **Settings → Environment
+Variables** pentru mediile dorite și refă deploy-ul. Cheia rămâne pe server.
+În lipsa ei, butonul rămâne ascuns.
+
+Doar la apăsare, [serverul](api/identify-pro-b.ts) verifică soldul gratuit,
+citește aproximativ 10 secunde de MP3 direct de la Pro-B și trimite fragmentul
+la [AudioTag](https://audiotag.info/apisection). Browserul nu folosește
+microfonul. Dacă mai sunt sub 10 secunde gratuite, serverul oprește cererea
+înainte de captură. Cota este comună tuturor ascultătorilor care folosesc
+aceeași cheie. Cererile primite pe aceeași instanță în 30 de secunde reutilizează
+aceeași identificare. Instanțele diferite verifică soldul independent.
 
 ### Caută piesa
 

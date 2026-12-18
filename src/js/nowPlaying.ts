@@ -1,6 +1,6 @@
 import stations from '../stations.json';
 import { el, radioSelect } from './dom';
-  import { updatePlayingTrack } from './mediaSession';
+import { updatePlayingTrack } from './mediaSession';
 import type { RadioState } from './radioCore';
 import { parseStreamTitle, type RadioTrack } from './radioTrack';
 import { initSelector } from './selector';
@@ -9,6 +9,12 @@ import { populateSongSearch } from './songSearch';
 const label = el('nowPlayingTrack');
 const title = el('trackTitle');
 const artist = el('trackArtist');
+const identify = el<HTMLButtonElement>('identifySong');
+const prompt = identify.querySelector('span')!;
+const initialPrompt = prompt.textContent;
+let canIdentify = false;
+let recognition: AbortController | undefined;
+let expiry: number | undefined;
 let playingId: string | undefined;
 let events: EventSource | undefined;
 let timer: number | undefined;
@@ -60,7 +66,8 @@ function fitLines() {
   title.toggleAttribute('data-clipped', title.scrollWidth > title.clientWidth);
 }
 
-function render(songTitle = '', songArtist = '') {
+function display(songTitle = '', songArtist = '') {
+  identify.hidden = !canIdentify || !!(songTitle && songArtist);
   if (songTitle === title.textContent && songArtist === artist.textContent) return;
   label.hidden = !songTitle || !songArtist;
   title.textContent = songTitle;
@@ -68,6 +75,52 @@ function render(songTitle = '', songArtist = '') {
   if (playingId) updatePlayingTrack(songTitle, songArtist);
   fitLines();
 }
+
+function resetRecognition() {
+  if (!recognition) return;
+  recognition.abort();
+  recognition = undefined;
+  window.clearTimeout(expiry);
+  identify.disabled = false;
+  prompt.textContent = initialPrompt;
+}
+
+function render(songTitle = '', songArtist = '') {
+  // An empty SSE update must not erase a manual match. A real broadcast title wins.
+  if (recognition && (!songTitle || !songArtist)) return;
+  resetRecognition();
+  display(songTitle, songArtist);
+}
+
+identify.addEventListener('click', async () => {
+  if (!canIdentify || !label.hidden || recognition) return;
+  const request = new AbortController();
+  recognition = request;
+  identify.disabled = true;
+  prompt.textContent = 'Identific piesa…';
+  try {
+    const response = await fetch('/api/identify-pro-b', {
+      method: 'POST', headers: { 'X-Coji-Action': 'identify' },
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]),
+    });
+    const song = response.ok ? await response.json() : null;
+    if (recognition !== request) return;
+    if (song?.artist && song?.title) {
+      display(song.title, song.artist);
+      expiry = window.setTimeout(() => {
+        resetRecognition();
+        display();
+      }, 60_000);
+      return;
+    }
+    prompt.textContent = response.status === 429 ? 'Limită lunară atinsă'
+      : response.ok ? 'Piesă nerecunoscută' : 'Identificare indisponibilă';
+  } catch {
+    if (recognition !== request) return;
+    prompt.textContent = 'Identificare indisponibilă';
+  }
+  expiry = window.setTimeout(resetRecognition, 5000);
+});
 
 initSelector(el('songSearch'), [label], () => {
   if (playingId && title.textContent && artist.textContent) {
@@ -81,6 +134,13 @@ function listen(id: string) {
   if (!('EventSource' in window)) return;
   const source = new EventSource('/api/now-playing?station=' + encodeURIComponent(id));
   events = source;
+  if (id === 'radio-pro-b-romania') {
+    source.addEventListener('recognition', () => {
+      if (events !== source) return;
+      canIdentify = true;
+      identify.hidden = !label.hidden;
+    });
+  }
   source.onmessage = event => {
     if (events !== source) return;
     window.clearTimeout(timer);
@@ -114,6 +174,8 @@ function sync() {
   window.clearTimeout(timer);
   events?.close();
   events = undefined;
+  canIdentify = false;
+  resetRecognition();
   if (!playingId || !navigator.onLine) return render();
   if (streamSong !== undefined) return render(streamSong?.title, streamSong?.artist);
   render();

@@ -124,6 +124,13 @@
         <div id="loadingMsg" class="col-start-1 row-start-1 mb-5 text-Brown invisible">Se încarcă...</div>
         <div id="errorMsg" class="col-start-1 row-start-1 mb-5 text-Red invisible">Eroare la încărcarea postului radio.</div>
         <div role="status" aria-atomic="true" class="col-start-1 row-start-1 w-full min-w-0">
+          <button id="identifySong" type="button" hidden
+            class="mx-auto flex h-16 cursor-pointer items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium text-Brown/80 disabled:cursor-default">
+            <svg aria-hidden="true" class="text-Red" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M3 10v4m4.5-8v12M12 3v18m4.5-13v8M21 10v4"/>
+            </svg>
+            <span>Ce piesă e?</span>
+          </button>
           <button id="nowPlayingTrack" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="songSearch"
             class="mx-auto flex h-16 w-fit max-w-full cursor-pointer flex-col justify-center rounded-lg text-center">
             <span id="trackArtist" class="truncate text-[14px] leading-[17px] font-medium text-Brown/80"></span>

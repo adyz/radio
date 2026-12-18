@@ -1,10 +1,14 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import nowPlaying from './api/now-playing';
+import identifyProB from './api/identify-pro-b';
 
 function installNowPlaying(server) {
+  const env = loadEnv(server.config.mode, process.cwd(), 'AUDIOTAG_');
+  if (env.AUDIOTAG_API_KEY) process.env.AUDIOTAG_API_KEY ??= env.AUDIOTAG_API_KEY;
   server.middlewares.use('/api/now-playing', nowPlaying);
+  server.middlewares.use('/api/identify-pro-b', identifyProB);
 }
 
 // Inline the built CSS into <style> in index.html — keeps the zero

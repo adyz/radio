@@ -455,6 +455,79 @@ test.describe('Radio Player E2E', () => {
     await expect(dialog).toBeHidden();
   });
 
+  test('identifies Pro-B only on demand and expires the match without another lookup', async ({ page }) => {
+    await page.clock.install();
+    await mockStreams(page);
+    await page.route('**/api/now-playing?station=radio-pro-b-romania', route => route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'retry: 120000\nevent: recognition\ndata: enabled\n\ndata: null\n\n',
+    }));
+    let attempts = 0;
+    await page.route('**/api/identify-pro-b', route => {
+      attempts++;
+      expect(route.request().method()).toBe('POST');
+      expect(route.request().postData()).toBeNull();
+      expect(route.request().headers()['x-coji-action']).toBe('identify');
+      return route.fulfill({ json: { title: 'Piesa mea', artist: 'Artist' } });
+    });
+    await page.route('https://itunes.apple.com/**', route => route.fulfill({ json: { results: [] } }));
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    const c = ui(page);
+    const button = page.getByRole('button', { name: 'Ce piesă e?' });
+    await expect(button).toBeHidden();
+    await c.stationPicker.click();
+    await page.getByRole('option', { name: 'Radio Pro-B România' }).click();
+    await expect(button).toBeVisible();
+    const y = (await c.pauseButton.boundingBox()).y;
+    expect(attempts).toBe(0);
+    await button.click();
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa mea – Artist');
+    await page.getByRole('button', { name: /Salvează pe/ }).click();
+    await expect(page.getByRole('link', { name: 'Spotify' })).toHaveAttribute('href',
+      'https://open.spotify.com/search/Artist%20Piesa%20mea');
+    await page.keyboard.press('Escape');
+    await page.clock.fastForward(60_001);
+    await expect(button).toBeVisible();
+    await expect(page).toHaveTitle('Radio Pro-B România');
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Coji Radio Player');
+    expect((await c.pauseButton.boundingBox()).y).toBe(y);
+    expect(attempts).toBe(1);
+    await c.pauseButton.click();
+    await expect(button).toBeHidden();
+  });
+
+  test('keeps Pro-B playing after no match and cancels identification when switching stations', async ({ page }) => {
+    await page.clock.install();
+    await mockStreams(page);
+    await page.route('**/api/now-playing?station=radio-pro-b-romania', route => route.fulfill({
+      contentType: 'text/event-stream', body: 'retry: 120000\nevent: recognition\ndata: enabled\n\n',
+    }));
+    let attempts = 0;
+    await page.route('**/api/identify-pro-b', route => {
+      if (++attempts === 1) return route.fulfill({ contentType: 'application/json', body: 'null' });
+    });
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    const c = ui(page);
+    await c.stationPicker.click();
+    await page.getByRole('option', { name: 'Radio Pro-B România' }).click();
+    const button = page.getByRole('button', { name: 'Ce piesă e?' });
+    await button.click();
+    await expect(page.getByText('Piesă nerecunoscută')).toBeVisible();
+    await expect(c.pauseButton).toBeVisible();
+    await page.clock.fastForward(5001);
+    const cancelled = page.waitForEvent('requestfailed', r => r.url().endsWith('/api/identify-pro-b'));
+    await button.click();
+    await expect(page.getByRole('button', { name: 'Identific piesa…' })).toBeDisabled();
+    await c.prevButton.click();
+    await cancelled;
+    await expect(page).toHaveTitle('Radio România Muzical');
+    await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
+    expect(attempts).toBe(2);
+  });
+
   test('reads ICY music and audio from one request without an API connection', async ({ page }) => {
     const c = ui(page);
     const audio = readFileSync('src/public/sounds/test-tone.mp3');

@@ -125,8 +125,12 @@
     mask-image: linear-gradient(to left, transparent, black 1.5em);
   }
 
-  main:has(.selector-panel:not(.hidden)) #nowPlayingTrack {
+  main:has(.selector-panel:not(.hidden)) :is(#nowPlayingTrack, #identifySong) {
     visibility: hidden;
+  }
+
+  #identifySong:disabled svg {
+    @apply motion-safe:animate-pulse;
   }
 
   #songSummary {

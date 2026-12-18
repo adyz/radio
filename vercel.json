@@ -1,6 +1,9 @@
 {
   "fluid": true,
   "functions": {
+    "api/identify-pro-b.ts": {
+      "supportsCancellation": true
+    },
     "api/now-playing.ts": {
       "supportsCancellation": true
     }
