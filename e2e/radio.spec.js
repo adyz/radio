@@ -79,6 +79,14 @@ async function getStationCount(page) {
   return page.locator('#radioSelect option').count();
 }
 
+// The tab strip is outside Playwright screenshots. Check the icon files offered to the browser.
+async function expectStaticFavicons(page) {
+  const paths = await page.locator('link[rel="icon"]').evaluateAll(links =>
+    links.map(link => new URL(link.href).pathname)
+  );
+  expect(paths).toEqual(['/favicon.ico', '/images/favicon.png', '/images/favicon.svg']);
+}
+
 // --- User-facing locators ---
 // Tests interact through accessible roles/names and visible text — the same
 // things a user (or screen reader) perceives, never ids or CSS classes.
@@ -146,7 +154,8 @@ test.describe('Radio Player E2E', () => {
   test('page loads with correct title and idle state', async ({ page }) => {
     const c = ui(page);
     await page.goto('/');
-    await expect(page).toHaveTitle(/Radio Player|Coji/);
+    await expect(page).toHaveTitle('Coji Radio Player');
+    await expectStaticFavicons(page);
     await expect(c.playButton).toBeVisible();
     await expect(c.pauseButton).toBeHidden();
     await expect(c.stopButton).toBeHidden();
@@ -179,10 +188,10 @@ test.describe('Radio Player E2E', () => {
 
     await c.playButton.click();
 
-    // Playing: pause control appears, loading message gone, live dot in title
     await expect(c.pauseButton).toBeVisible({ timeout: 8000 });
     await expect(c.loadingMsg).toBeHidden();
-    await expect(page).toHaveTitle(/🔴/);
+    await expect(page).toHaveTitle('Kiss FM');
+    await expectStaticFavicons(page);
   });
 
   test('clicking stop returns to idle', async ({ page }) => {
@@ -193,8 +202,12 @@ test.describe('Radio Player E2E', () => {
 
     await c.playButton.click();
     await expect(c.stopButton).toBeVisible({ timeout: 3000 });
+    await expect(page).toHaveTitle('Se încarcă... Kiss FM');
+    await expectStaticFavicons(page);
 
     await c.stopButton.click();
+    await expect(page).toHaveTitle('Coji Radio Player');
+    await expectStaticFavicons(page);
     await expect(c.playButton).toBeVisible();
     await expect(c.stopButton).toBeHidden();
   });
@@ -327,13 +340,12 @@ test.describe('Radio Player E2E', () => {
     // The buffered audio drains, playback silently freezes — the app must
     // notice on its own (no 'error' event fires in this scenario).
     connectionDown = true;
-    await expect(page).toHaveTitle(/⏳|❤️‍🩹/, { timeout: 45000 });
+    await expect(page).toHaveTitle(/^(Se încarcă\.\.\. FIP Radio France|Eroare)$/, { timeout: 45000 });
 
     // The connection comes back — the app must recover without any click
     connectionDown = false;
     await expect(c.pauseButton).toBeVisible({ timeout: 45000 });
-    await expect(page).toHaveTitle(/🔴/);
-    await expect(page).toHaveTitle(/FIP/);
+    await expect(page).toHaveTitle('FIP Radio France');
   });
 
   // --- Station selector UI ---
@@ -501,6 +513,8 @@ test.describe('Radio Player E2E', () => {
     // Should eventually show error message (after retry cycle)
     // Retry cycle: loading(6s) + retry delay(3s) + loading(6s) = ~15s worst case
     await expect(c.errorMsg).toBeVisible({ timeout: 25000 });
+    await expect(page).toHaveTitle('Eroare');
+    await expectStaticFavicons(page);
 
     // In error state, stop button is visible (error/recovering both show stop)
     await expect(c.stopButton).toBeVisible();
@@ -892,6 +906,8 @@ test.describe('Offline mid-playback — always audible', () => {
 
     // A deliberate pause is respected: play control shows, no error, no sounds
     await expect(c.playButton).toBeVisible();
+    await expect(page).toHaveTitle('Kiss FM');
+    await expectStaticFavicons(page);
     await page.waitForTimeout(4000); // enough for any misfired retry to surface
     await expect(c.playButton).toBeVisible();
     await expect(c.errorMsg).toBeHidden();

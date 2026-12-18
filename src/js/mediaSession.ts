@@ -126,6 +126,7 @@ export const updateMediaSession = (newState: RadioState) => {
   }
 
   posterImage.querySelector('img')!.src = cloudinaryImageUrl(displayText, isLive);
-  document.title = `${isLoading ? "⏳" : ''} ${hasError ? '❤️‍🩹' : ''} ${isLive ? '🔴' : ''} ${isIdle ? idleText : isLoading ? `${LABELS.loading} ${title}` : hasError ? LABELS.error : title}`;
-  loadingMsg.innerText = isLoading ? `${LABELS.loading} ${title}` : '';
+  const loadingText = isLoading ? `${LABELS.loading} ${title}` : '';
+  document.title = loadingText || displayText;
+  loadingMsg.innerText = loadingText;
 };

@@ -125,8 +125,8 @@ const core = createRadioCore({
   saveLastIndex,
   // Wrapped: the machine calls these as methods on deps, and browser timer
   // functions throw "Illegal invocation" when invoked with a foreign `this`.
-  setInterval:   (fn, ms) => setInterval(fn, ms),
-  clearInterval: (id) => clearInterval(id ?? undefined),
+  setInterval:   (fn, ms) => window.setInterval(fn, ms),
+  clearInterval: (id) => window.clearInterval(id ?? undefined),
   performanceNow:   () => performance.now(),
   isOnline:          () => navigator.onLine,
 }, inspector ? { inspect: inspector.inspect } : {});

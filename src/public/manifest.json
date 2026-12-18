@@ -1,12 +1,12 @@
 {
-  "name": "Radio Player Romania | Coji.ro",
-  "short_name": "Radio Coji",
-  "description": "Asculta muzica buna",
+  "name": "Coji Radio Player",
+  "short_name": "Coji",
+  "description": "Ascultă posturile tale de radio preferate pe Coji.ro.",
   "lang": "ro",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#000000",
+  "background_color": "#fffdef",
+  "theme_color": "#fffdef",
   "icons": [
     {
       "src": "images/icons/icon-192x192.png",
@@ -17,6 +17,18 @@
       "src": "images/icons/icon-512x512.png",
       "sizes": "512x512",
       "type": "image/png"
+    },
+    {
+      "src": "images/icons/maskable-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "images/icons/maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
