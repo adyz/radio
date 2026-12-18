@@ -33,9 +33,10 @@ index.html               ← UI (butoane, poster, selector)
 
 ## Cine cântă?
 
-Artistul apare deasupra titlului în timpul redării. Zona se golește la
-pauză, la schimbarea postului sau când postul nu anunță o piesă. Playerul folosește
-datele postului și permite identificarea la cerere pe toate posturile, fără microfon.
+Artistul apare deasupra titlului în timpul redării. Pictograma de lângă
+titlu arată sursa piesei. Antena indică datele publicate de post prin ICY
+sau prin sursele sale publice. Sigla Shazam indică recunoașterea audio.
+La pauză sau la schimbarea postului, playerul șterge piesa.
 
 Titlul filei urmează formatul **Kiss FM | Coldplay – Yellow**. Când lipsesc
 datele piesei sau redarea e pe pauză, rămâne numele postului. Titlul se
@@ -76,36 +77,55 @@ Browserul se reconectează automat, independent de audio. Cât timp o instanță
 are cereri în curs, consumă din [cota de memorie](https://vercel.com/docs/functions/usage-and-pricing),
 inclusiv între două schimbări de piesă.
 
-### Ce piesă e?
+### Identificare automată cu Shazam
 
-Pe orice post, când lipsesc artistul sau titlul, apare butonul **Ce piesă e?**.
-Playerul așteaptă 1,5 secunde la începutul redării pentru a lăsa timp să
-sosească primele metadate. Sloganurile posturilor și reclamele marcate ca
-atare nu sunt tratate ca piese. La pauză sau offline, butonul dispare.
+Pe oricare dintre cele 20 de posturi, după **5 secunde de redare online
+fără artist și titlu**, browserul face un `POST /api/identify?station=…`.
+Cât timp lipsesc datele postului, verificarea se repetă la aproximativ
+**15 secunde**, inclusiv în fundal, în limita temporizatoarelor browserului.
+Durata capturii intră în interval. Fiecare filă așteaptă răspunsul înainte
+de următoarea cerere. Nu există un proces programat care să ruleze fără ascultători.
 
-La apăsare, playerul face un singur `POST /api/identify?station=kiss-fm`
-(exemplu pentru Kiss FM). [Funcția Python](api/identify.py) acceptă numai
-ID-uri din [catalog](src/stations.json). Citește aproximativ 12 secunde de
-MP3 sau AAC direct de la post și păstrează doar cadrele AAC complete. Pentru
-FIP, redarea rămâne pe HLS, iar identificarea folosește
-[fluxul MP3 al aceluiași post](https://developers.radiofrance.fr/doc/tutorial-by-example/list-brands).
+- Datele postului au prioritate. Când apar, opresc identificarea și schimbă
+  pictograma, chiar dacă piesa e aceeași. Mesajele ICY sau SSE fără titlu
+  nu șterg o potrivire Shazam și nu repornesc temporizatorul.
+- Pauza, oprirea, schimbarea postului sau pierderea rețelei anulează cererea
+  în browser. Funcția Python poate termina operația deja începută.
+- Rezultatul apare în player, în titlul filei și în comenzile media.
+  Dacă următoarea captură nu identifică o piesă sau apare o eroare, zona
+  se golește și redarea continuă.
+
+[Funcția Python](api/identify.py) acceptă doar ID-uri din [catalog](src/stations.json).
+Citește aproximativ 12 secunde de MP3 sau AAC direct de la post și păstrează
+doar cadrele AAC complete. Pentru FIP, redarea rămâne pe HLS, iar identificarea
+folosește [fluxul MP3 al aceluiași post](https://developers.radiofrance.fr/doc/tutorial-by-example/list-brands).
 [ShazamIO](https://github.com/shazamio/ShazamIO) calculează amprenta audio
-și o trimite către Shazam. Browserul nu trimite fișiere sau URL-uri.
-Ascultarea, reconectarea SSE și expirarea rezultatului nu declanșează
-identificări. Nu există reîncercări automate.
+și o trimite către Shazam. Playerul nu folosește microfonul. Cache-ul nu
+păstrează fragmentele audio.
 
-O potrivire apare timp de un minut în player, în titlul filei și în
-comenzile media. **Salvează pe** deschide meniul obișnuit. Dacă postul
-anunță între timp o piesă, datele lui au prioritate. Pauza și schimbarea
-postului anulează cererea în browser. Funcția Python poate termina operația
-deja începută.
+#### Cache comun pe post și consum
 
-Cererile simultane pentru același post împart identificarea în cadrul
-aceluiași proces Python. Rezultatul poate fi refolosit până la 30 de secunde de la începutul capturii. Alte
-instanțe pot face cereri independente. ShazamIO este un client neoficial,
-fără cheie API. Accesul poate fi limitat sau întrerupt. Vezi
-[termenii Apple, secțiunea F](https://www.apple.com/legal/internet-services/itunes/ro/terms.html).
-O eroare sau o piesă nerecunoscută lasă redarea să continue.
+- În același proces Python, un singur ascultător pornește captura pentru
+  un post. Instanțele din aceeași regiune împart rezultatul, inclusiv
+  `null`, prin [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache).
+  Fereastra de 15 secunde începe la pornirea capturii. Dacă durează mai mult,
+  rezultatul rămâne disponibil cel puțin o secundă.
+- O instanță care vede o captură în curs răspunde cu `202`. Browserul
+  verifică din nou după 4 secunde și păstrează titlul între timp.
+  Marcajul din cache expiră după 26 de secunde. Rezervarea nu e atomică,
+  așa că două instanțe pornite simultan pot face identificări duble.
+- `X-Recognition-Cache` indică `hit` sau `miss`, iar `Retry-After` indică
+  timpul rămas până la următoarea verificare. La răspunsuri `429` consecutive,
+  postul intră în pauză 30, apoi 60 și cel mult 120 de secunde. ShazamIO
+  face o singură încercare pentru fiecare captură.
+- Fiecare filă activă face cereri către Vercel chiar și când primește un
+  rezultat din cache. Pe Hobby, citirile și scrierile au cote lunare.
+  Dacă lipsește cache-ul regional, rezultatul se reutilizează local în
+  fiecare proces. ShazamIO este un client neoficial, fără cheie API.
+  Accesul poate fi limitat sau întrerupt. Vezi
+  [termenii Apple, secțiunea F](https://www.apple.com/legal/internet-services/itunes/ro/terms.html).
+
+#### Testare locală
 
 Vercel instalează dependențele din [requirements.txt](requirements.txt).
 Pentru identificări reale în dezvoltare, pornește funcția într-un terminal
@@ -133,7 +153,7 @@ săgețile și îl închizi cu Escape sau apăsând în afară. Piesa aleasă r�
 Doar la deschiderea [meniului](src/js/songSearch.ts), browserul caută coperta
 direct la sursă, fără să treacă prin API-ul Coji sau Vercel. Pentru Kiss FM,
 Magic FM, Rock FM și FIP, consultă datele publice ale postului. Pentru celelalte
-posturi și pentru piesele identificate manual, trimite artistul și titlul
+posturi și pentru piesele identificate cu Shazam, trimite artistul și titlul
 la [iTunes Search API](https://performance-partners.apple.com/search-api)
 pentru România. Dacă ambele se potrivesc și piesa e disponibilă în magazin,
 afișează coperta alături de [butonul oficial iTunes](https://www.apple.com/ph/itunes/link/)

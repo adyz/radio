@@ -7,15 +7,21 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from api import identify as api
 
 
-def request(method="POST", action="identify", query="station=radio-pro-b-romania"):
+def request(method="POST", action="identify", query="station=radio-pro-b-romania", headers=None):
     start = Mock()
     body = api.app({"REQUEST_METHOD": method, "HTTP_X_COJI_ACTION": action, "QUERY_STRING": query}, start)
+    if headers is not None:
+        headers.update(start.call_args.args[1])
     return int(start.call_args.args[0][:3]), json.loads(body[0])
 
 
 class Identify(unittest.TestCase):
     def setUp(self):
-        api.cache.clear()
+        api.recent.clear()
+        # Isolate tests from the runtime cache even with Vercel credentials present.
+        self.shared = {}
+        cache = Mock(get=self.shared.get, set=lambda key, value, options: self.shared.update({key: value}))
+        self.enterContext(patch.object(api, "cache", cache))
 
     def test_only_explicit_post_starts_work(self):
         with patch.object(api, "identify") as identify:
@@ -73,25 +79,54 @@ class Identify(unittest.TestCase):
                 self.assertEqual(response.result(), (200, {"title": "Piesa", "artist": "Artist"}))
             sample.assert_awaited_once_with("radio-pro-b-romania")
             recognize.assert_awaited_once_with(b"mp3")
-            with patch.object(api.time, "monotonic", return_value=api.time.monotonic() + 31):
+            with patch.object(api.time, "time", return_value=api.time.time() + 15):
                 self.assertEqual(request()[0], 200)
             self.assertEqual(recognize.await_count, 2)
 
     def test_no_match_does_not_invent_a_track(self):
         with patch.object(api, "sample", return_value=b"mp3"), \
-                patch.object(api.Shazam, "recognize", return_value={"matches": []}):
+                patch.object(api.Shazam, "recognize", return_value={"matches": []}) as recognize:
             self.assertEqual(request(), (200, None))
+            self.assertEqual(request(), (200, None))
+            recognize.assert_awaited_once()
 
-    def test_rate_limit_has_no_automatic_retry(self):
+    def test_another_worker_shares_the_pending_capture_and_result(self):
+        station = "radio-pro-b-romania"
+        headers = {}
+        with patch.object(api, "identify") as identify:
+            self.shared[station] = {"owner": "worker", "until": api.time.time() + 25, "status": "202 Accepted"}
+            self.assertEqual(request(headers=headers), (202, None))
+            self.assertEqual(headers["Retry-After"], "4")
+            song = {"title": "B", "artist": "A"}
+            self.shared[station] = {"status": "200 OK", "song": song, "until": api.time.time() + 7}
+            self.assertEqual(request(headers=headers), (200, song))
+            self.assertEqual(headers["X-Recognition-Cache"], "hit")
+            self.assertEqual(headers["Retry-After"], "7")
+            identify.assert_not_called()
+
+    def test_concurrent_claim_does_not_start_a_second_recognition(self):
+        other = {"owner": "other", "status": "202 Accepted", "until": api.time.time() + 25}
+        with patch.object(api.cache, "get", side_effect=[None, other]), patch.object(api, "identify") as identify:
+            self.assertEqual(request(), (202, None))
+            identify.assert_not_called()
+
+    def test_rate_limits_back_off_across_workers_without_immediate_retries(self):
         async def limited(client, *args, **kwargs):
             self.assertEqual(client.http_client.retry_options.attempts, 1)
             raise api.RateLimited()
 
         with patch.object(api, "sample", return_value=b"mp3") as sample, \
                 patch.object(api.Shazam, "recognize", limited):
-            self.assertEqual(request(), (429, None))
-            self.assertEqual(request(), (429, None))
-            sample.assert_awaited_once()
+            headers = {}
+            now = api.time.time()
+            for index, delay in enumerate([30, 60, 120, 120], start=1):
+                with patch.object(api.time, "time", return_value=now):
+                    self.assertEqual(request(headers=headers), (429, None))
+                    self.assertEqual(headers["Retry-After"], str(delay))
+                    api.recent.clear()
+                    self.assertEqual(request(), (429, None))
+                    self.assertEqual(sample.await_count, index)
+                now += delay
 
     def test_incomplete_stream_never_reaches_shazam(self):
         with patch.object(api, "sample", side_effect=asyncio.IncompleteReadError(b"", 480000)), \

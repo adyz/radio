@@ -9,12 +9,10 @@ import { populateSongSearch } from './songSearch';
 const label = el('nowPlayingTrack');
 const title = el('trackTitle');
 const artist = el('trackArtist');
-const identify = el<HTMLButtonElement>('identifySong');
-const prompt = identify.querySelector('span')!;
-const initialPrompt = prompt.textContent;
-let revealButton: number | undefined;
+const trackSource = el('trackSource');
+const recognitionInterval = 15_000;
 let recognition: AbortController | undefined;
-let expiry: number | undefined;
+let nextLookup: number | undefined;
 let playingId: string | undefined;
 let events: EventSource | undefined;
 let timer: number | undefined;
@@ -66,68 +64,73 @@ function fitLines() {
   title.toggleAttribute('data-clipped', title.scrollWidth > title.clientWidth);
 }
 
-function display(songTitle = '', songArtist = '') {
-  identify.hidden = !playingId || !navigator.onLine || revealButton !== undefined || !!(songTitle && songArtist);
-  if (songTitle === title.textContent && songArtist === artist.textContent) return;
+function display(songTitle = '', songArtist = '', source: 'radio' | 'shazam' = 'radio') {
+  if (songTitle === title.textContent && songArtist === artist.textContent && source === trackSource.dataset.source) return;
   label.hidden = !songTitle || !songArtist;
   title.textContent = songTitle;
   artist.textContent = songArtist;
+  trackSource.dataset.source = source;
+  trackSource.title = source === 'shazam' ? 'Piesă identificată cu Shazam' : 'Titlu transmis de post';
+  trackSource.setAttribute('aria-label', trackSource.title);
   if (playingId) updatePlayingTrack(songTitle, songArtist);
   fitLines();
 }
 
 function resetRecognition() {
-  if (!recognition) return;
-  recognition.abort();
+  window.clearTimeout(nextLookup);
+  recognition?.abort();
   recognition = undefined;
-  window.clearTimeout(expiry);
-  identify.disabled = false;
-  prompt.textContent = initialPrompt;
 }
 
 function render(songTitle = '', songArtist = '') {
-  // Empty ICY/SSE updates must not erase a manual match. A real broadcast title wins.
-  if (recognition && (!songTitle || !songArtist)) return;
-  resetRecognition();
-  display(songTitle, songArtist);
-}
-
-identify.addEventListener('click', async () => {
-  const station = stations[radioSelect.selectedIndex];
-  if (identify.hidden || recognition || station.id !== playingId) return;
-  const request = new AbortController();
-  recognition = request;
-  identify.disabled = true;
-  prompt.textContent = 'Identific piesa…';
-  try {
-    const response = await fetch('/api/identify?station=' + encodeURIComponent(station.id), {
-      method: 'POST', headers: { 'X-Coji-Action': 'identify' },
-      signal: AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]),
-    });
-    const data = response.ok ? await response.json() : null;
-    if (recognition !== request) return;
-    const song = track(station, data?.artist, data?.title);
-    if (song) {
-      display(song.title, song.artist);
-      expiry = window.setTimeout(() => {
-        resetRecognition();
-        display();
-      }, 60_000);
-      return;
-    }
-    prompt.textContent = response.status === 429 ? 'Încearcă din nou mai târziu'
-      : response.ok ? 'Piesă nerecunoscută' : 'Identificare indisponibilă';
-  } catch {
-    if (recognition !== request) return;
-    prompt.textContent = 'Identificare indisponibilă';
+  if (!playingId || !navigator.onLine || (songTitle && songArtist)) {
+    resetRecognition();
+    return display(songTitle, songArtist);
   }
-  expiry = window.setTimeout(resetRecognition, 5000);
-});
+  // Empty ICY blocks and SSE reconnects must not restart the timer or erase a match.
+  if (recognition) return;
+  display();
+  const station = stations[radioSelect.selectedIndex];
+  const controller = new AbortController();
+  recognition = controller;
+
+  async function lookup() {
+    const started = performance.now();
+    let song: RadioTrack | null = null;
+    let retryAfter = 0;
+    let pending = false;
+    try {
+      const response = await fetch('/api/identify?station=' + encodeURIComponent(station.id), {
+        method: 'POST', headers: { 'X-Coji-Action': 'identify' },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
+      });
+      pending = response.status === 202;
+      retryAfter = Number(response.headers.get('Retry-After')) * 1000;
+      if (response.status === 429 && !retryAfter) retryAfter = 30_000;
+      if (response.ok && !pending) {
+        const data = await response.json();
+        song = track(station, data?.artist, data?.title);
+      }
+    } catch {
+      // Recognition is optional. Playback continues even if the request times out.
+    }
+    if (controller.signal.aborted) return;
+    if (song) display(song.title, song.artist, 'shazam');
+    else if (!pending) display();
+    // Count sample time towards the interval. A shared lookup may already be partway through it.
+    const delay = retryAfter || recognitionInterval - (performance.now() - started);
+    nextLookup = window.setTimeout(lookup, Math.max(1000, delay));
+  }
+
+  // Give the station a chance to publish its first metadata block.
+  nextLookup = window.setTimeout(lookup, 5000);
+}
 
 initSelector(el('songSearch'), [label], () => {
   if (playingId && title.textContent && artist.textContent) {
-    // The station's artwork feed has no entry for a manually identified song.
-    void populateSongSearch(recognition ? undefined : playingId, { title: title.textContent, artist: artist.textContent });
+    // The station's artwork feed has no entry for a song identified by Shazam.
+    const station = trackSource.dataset.source === 'shazam' ? undefined : playingId;
+    void populateSongSearch(station, { title: title.textContent, artist: artist.textContent });
     return el('searchSpotify');
   }
 });
@@ -170,10 +173,7 @@ function sync() {
   window.clearTimeout(timer);
   events?.close();
   events = undefined;
-  if (!playingId || !navigator.onLine) {
-    resetRecognition();
-    return render();
-  }
+  if (!playingId || !navigator.onLine) return render();
   if (streamSong !== undefined) return render(streamSong?.title, streamSong?.artist);
   render();
   const id = playingId;
@@ -188,16 +188,7 @@ export function updateNowPlaying(state: RadioState) {
   const id = state === 'playing' ? stations[radioSelect.selectedIndex].id : undefined;
   if (id === playingId) return;
   resetRecognition();
-  window.clearTimeout(revealButton);
-  revealButton = undefined;
   playingId = id;
-  // Give the first metadata block a chance to arrive before showing the button.
-  if (id && !streamSong) {
-    revealButton = window.setTimeout(() => {
-      revealButton = undefined;
-      if (label.hidden && navigator.onLine) identify.hidden = false;
-    }, 1500);
-  }
   sync();
 }
 

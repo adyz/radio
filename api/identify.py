@@ -1,4 +1,4 @@
-"""On-demand song identification for stations in the radio catalog."""
+"""Shared song identification for stations in the radio catalog."""
 
 import asyncio
 import json
@@ -6,14 +6,17 @@ import logging
 import ssl
 import threading
 import time
+from math import ceil
 from pathlib import Path
 from urllib.parse import parse_qs
+from uuid import uuid4
 
 import aiohttp
 from aiohttp_retry import ExponentialRetry
 from shazamio import Shazam
 from shazamio.client import HTTPClient
 from shazamio.exceptions import RateLimited
+from vercel.cache import get_cache
 
 catalog = Path(__file__).resolve().parents[1] / "src" / "stations.json"
 streams = {s["id"]: s["url"] for s in json.loads(catalog.read_text(encoding="utf-8"))}
@@ -74,30 +77,49 @@ async def identify(station):
         return {"artist": artist.strip(), "title": title.strip()}
 
 
-# Share work per station on each worker. Never cache the audio.
+# One lock per station on this worker. Other workers in the same Vercel
+# region share the result and a short-lived marker while capture is running.
 locks = {station: threading.Lock() for station in streams}
-cache = {}
+cache = get_cache(namespace="recognition-v1")
+recent = {}  # One record per station, also used if the regional cache is unavailable.
+INTERVAL = 15
 
 
 def lookup(station):
     with locks[station]:
-        started = time.monotonic()
-        expires, cached = cache.get(station, (0, None))
-        if started < expires:
-            return cached
+        local = recent.get(station, {})
+        if local.get("until", 0) > time.time():
+            return local, "hit"
+        previous = cache.get(station) or local
+        started = time.time()
+        if previous.get("until", 0) > started:
+            return previous, "hit"
+
+        # Runtime Cache has no atomic set-if-absent. Recheck ownership to
+        # reduce duplicate work if two cold workers observed a miss together.
+        owner = uuid4().hex
+        pending = {"until": started + 26, "owner": owner, "status": "202 Accepted"}
+        cache.set(station, pending, {"ttl": 26})
+        time.sleep(0.1)
+        current = cache.get(station)
+        if current and current.get("owner") != owner and current["until"] > started:
+            return current, "hit"
+
         try:
             song = asyncio.run(identify(station))
-            cached = ("200 OK", song)
-            expires = started + 30 if song else time.monotonic() + 5
+            result = {"status": "200 OK", "song": song, "until": max(started + INTERVAL, time.time() + 1)}
         except RateLimited:
-            cached = ("429 Too Many Requests", None)
-            expires = time.monotonic() + 30
+            cooldown = min(120, previous.get("cooldown", 15) * 2)
+            result = {"status": "429 Too Many Requests", "cooldown": cooldown, "until": time.time() + cooldown}
         except Exception as error:
             logging.warning("Identification failed for %s (%s)", station, type(error).__name__)
-            cached = ("502 Bad Gateway", None)
-            expires = time.monotonic() + 5
-        cache[station] = (expires, cached)
-        return cached
+            result = {"status": "502 Bad Gateway", "until": time.time() + INTERVAL}
+
+        # Keep the last cooldown beyond expiry so consecutive 429s back off.
+        ttl = 300 if "cooldown" in result else max(1, ceil(result["until"] - time.time()))
+        recent[station] = result
+        cache.set(station, result, {"ttl": ttl})
+        return result, "miss"
 
 
 def app(environ, start_response):
@@ -112,7 +134,10 @@ def app(environ, start_response):
     elif len(ids) != 1 or ids[0] not in streams:
         status = "400 Bad Request"
     else:
-        status, song = lookup(ids[0])
+        result, source = lookup(ids[0])
+        status, song = result["status"], result.get("song")
+        delay = 4 if "owner" in result else max(1, ceil(result["until"] - time.time()))
+        headers.extend([("Retry-After", str(delay)), ("X-Recognition-Cache", source)])
     start_response(status, headers)
     return [json.dumps(song).encode()]
 
