@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 
 const STREAM_URL_RE = /live\.kissfm|europafm|digifm|magicfm|virginradio|srr\.ro|profm|rockfm|guerrillaradio|nationalfm|dancefm|radiovibefm|radioprob|vanillaradio|radiofrance|\/accs3\/fip\/test-tone-\d+\.ts/;
@@ -10,7 +11,7 @@ const HLS_TEST_SEGMENT = Buffer.from(
 
 // Helper: intercept all radio stream URLs and serve our local test tone instead
 async function mockStreams(page) {
-  await page.route(STREAM_URL_RE, async (route) => {
+  await page.context().route(STREAM_URL_RE, async (route) => {
     const url = route.request().url();
     if (url.endsWith('.m3u8')) {
       await route.fulfill({
@@ -52,7 +53,7 @@ async function mockStreams(page) {
 
 // Helper: intercept streams and respond with an error
 async function mockStreamsError(page) {
-  await page.route(STREAM_URL_RE, (route) => {
+  await page.context().route(STREAM_URL_RE, (route) => {
     route.abort('internetdisconnected');
   });
 }
@@ -60,7 +61,7 @@ async function mockStreamsError(page) {
 // Helper: streams answer only after a delay, so the loading state lasts long
 // enough to interact with.
 async function mockStreamsDelayed(page, delayMs) {
-  await page.route(STREAM_URL_RE, async (route) => {
+  await page.context().route(STREAM_URL_RE, async (route) => {
     await new Promise(r => setTimeout(r, delayMs));
     await route.fulfill({
       status: 200,
@@ -72,7 +73,7 @@ async function mockStreamsDelayed(page, delayMs) {
 
 // Helper: streams never answer — the app stays in loading.
 async function mockStreamsHang(page) {
-  await page.route(STREAM_URL_RE, () => { /* never respond */ });
+  await page.context().route(STREAM_URL_RE, () => { /* never respond */ });
 }
 
 async function getStationCount(page) {
@@ -140,6 +141,18 @@ async function expectSoundPlaying(page, id) {
 // Tests
 // -------------------------------------------------------------------
 
+function songEvent(route, song) {
+  return route.fulfill({
+    contentType: 'text/event-stream',
+    body: 'retry: 60000\ndata: ' + JSON.stringify(song) + '\n\n',
+  });
+}
+
+// Never contact live broadcasters for metadata during playback tests.
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/now-playing?*', route => songEvent(route, null));
+});
+
 test.describe('Radio Player E2E', () => {
 
   test.beforeEach(async ({ page }) => {
@@ -192,6 +205,149 @@ test.describe('Radio Player E2E', () => {
     await expect(c.loadingMsg).toBeHidden();
     await expect(page).toHaveTitle('Kiss FM');
     await expectStaticFavicons(page);
+  });
+
+  test('shows the current song above the controls only while playing', async ({ page }) => {
+    const c = ui(page);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await mockStreams(page);
+    const requests = [];
+    const title = 'O piesă cu un titlu foarte lung - '.repeat(4) + 'Remix';
+    await page.route('**/api/now-playing?*', route => {
+      const id = new URL(route.request().url()).searchParams.get('station');
+      requests.push(id);
+      return songEvent(route, id === 'kiss-fm' ? { title, artist: 'A & B' } : null);
+    });
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    const status = page.getByRole('status');
+    await expect(status).toHaveText('');
+    expect(requests).toEqual([]);
+    const y = (await c.playButton.boundingBox()).y;
+    await c.playButton.click();
+    await expect(status.getByText(title)).toBeVisible();
+    await expect(status.getByText('A & B')).toBeVisible();
+    expect((await c.pauseButton.boundingBox()).y).toBe(y);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await expect(page).toHaveTitle('Kiss FM');
+    await c.pauseButton.click();
+    await expect(status).toHaveText('');
+    await c.playButton.click();
+    await expect(status.getByText(title)).toBeVisible();
+    await c.nextButton.click();
+    await expect(status).toHaveText('');
+    await expect(page).toHaveTitle('Europa FM');
+    await expect.poll(() => requests).toEqual(['kiss-fm', 'kiss-fm', 'europa-fm']);
+    await expect(c.pauseButton).toBeVisible();
+  });
+
+  test('reads ICY music and audio from one request without an API connection', async ({ page }) => {
+    const c = ui(page);
+    const audio = readFileSync('src/public/sounds/test-tone.mp3');
+    const song = Buffer.from("StreamTitle='KissFM - Artist - Direct';");
+    const size = Math.ceil(song.length / 16);
+    const payload = Buffer.concat([
+      audio.subarray(0, 16384), Buffer.from([size]), song, Buffer.alloc(size * 16 - song.length),
+      audio.subarray(16384),
+    ]);
+    let connections = 0;
+    let lookups = 0;
+    await page.route('**/api/now-playing?*', route => {
+      lookups++;
+      return songEvent(route, null);
+    });
+    await page.context().route(STREAM_URL_RE, route => {
+      const headers = {
+        'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Icy-MetaData',
+        'Access-Control-Expose-Headers': 'icy-metaint', 'icy-metaint': '16384',
+      };
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+      connections++;
+      expect(route.request().headers()['icy-metadata']).toBe('1');
+      return route.fulfill({ contentType: 'audio/mpeg', headers, body: payload });
+    });
+    await page.goto('/');
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+    await c.playButton.click();
+    await expect(page.getByRole('status')).toContainText('Direct');
+    await expect(page.getByRole('status')).toContainText('Artist');
+    await page.waitForFunction(() => document.getElementById('player').currentTime > 0.8);
+    expect(connections).toBe(1);
+    expect(lookups).toBe(0);
+    await c.pauseButton.click();
+    await expect(page.getByRole('status')).toHaveText('');
+  });
+
+  test('keeps one subscription across song changes, closes when hidden and resumes on return', async ({ page }) => {
+    const c = ui(page);
+    await page.clock.install();
+    await mockStreams(page);
+    await page.addInitScript(() => {
+      window.sources = [];
+      window.EventSource = class {
+        constructor(url) {
+          this.url = url;
+          window.sources.push(this);
+        }
+        close() { this.closed = true; }
+        send(song) { this.onmessage({ data: JSON.stringify(song) }); }
+      };
+    });
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    await c.nextButton.click();
+    await page.waitForFunction(() => window.sources.length === 1);
+    const status = page.getByRole('status');
+    await page.evaluate(() => window.sources[0].send({ title: 'Piesa 1', artist: 'Artist' }));
+    await expect(status).toContainText('Piesa 1');
+    await page.clock.fastForward(40_001);
+    expect(await page.evaluate(() => window.sources.length)).toBe(1);
+    await page.evaluate(() => window.sources[0].send({ title: 'Piesa 2', artist: 'Altul' }));
+    await expect(status).toContainText('Piesa 2');
+    const setHidden = hidden => page.evaluate(value => {
+      Object.defineProperty(document, 'hidden', { value, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+    await setHidden(true);
+    await expect(status).toHaveText('');
+    expect(await page.evaluate(() => window.sources[0].closed)).toBe(true);
+    await setHidden(false);
+    await page.evaluate(() => {
+      window.sources[1].send({ title: 'Piesa 3', artist: 'Artist' });
+      window.sources[0].send({ title: 'Expirată', artist: 'Artist' });
+    });
+    await expect(status).toContainText('Piesa 3');
+    await page.evaluate(() => window.sources[1].send(null));
+    await expect(status).toHaveText('');
+    await c.pauseButton.click();
+    await expect(c.playButton).toBeVisible();
+    expect(await page.evaluate(() => window.sources[1].closed)).toBe(true);
+  });
+
+  test('switches subscriptions and keeps playing on a metadata error', async ({ page }) => {
+    const c = ui(page);
+    await mockStreams(page);
+    await page.route('**/api/now-playing?station=europa-fm', route => {
+      expect(route.request().headers().accept).toBe('text/event-stream');
+      return songEvent(route, { title: 'Piesă live', artist: 'Artist' });
+    });
+    await page.route('**/api/now-playing?station=digi-fm', route => route.fulfill({ status: 503 }));
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    await c.nextButton.click();
+    const status = page.getByRole('status');
+    await expect(status).toContainText('Piesă live');
+    const failed = page.waitForResponse('**/api/now-playing?station=digi-fm');
+    await c.nextButton.click();
+    await failed;
+    await expect(status).toHaveText('');
+    await expect(c.pauseButton).toBeVisible();
+    await expect(c.errorMsg).toBeHidden();
+  });
+
+  test('rejects unknown station IDs and non-GET requests to the metadata endpoint', async ({ request }) => {
+    expect((await request.get('/api/now-playing?station=https://example.com/')).status()).toBe(400);
+    expect((await request.post('/api/now-playing?station=kiss-fm')).status()).toBe(405);
   });
 
   test('clicking stop returns to idle', async ({ page }) => {
@@ -301,7 +457,7 @@ test.describe('Radio Player E2E', () => {
     // Same mock as mockStreams, plus a switch that simulates the connection
     // dropping: every stream request just hangs.
     let connectionDown = false;
-    await page.route(STREAM_URL_RE, async (route) => {
+    await page.context().route(STREAM_URL_RE, async (route) => {
       if (connectionDown) return; // nothing answers anymore
       const url = route.request().url();
       if (url.endsWith('.m3u8')) {
@@ -730,7 +886,7 @@ test.describe('Offline — cached resources', () => {
     const c = ui(page);
     // Stream mock with a flag to simulate slow/stuck response
     let blockStream = false;
-    await page.route(
+    await page.context().route(
       STREAM_URL_RE,
       async (route) => {
         if (blockStream) return; // never respond → stays in loading
@@ -854,7 +1010,7 @@ test.describe('Offline mid-playback — always audible', () => {
     const c = ui(page);
 
     let connectionDown = false;
-    await page.route(STREAM_URL_RE, async (route) => {
+    await page.context().route(STREAM_URL_RE, async (route) => {
       if (connectionDown) {
         await route.abort('internetdisconnected');
         return;

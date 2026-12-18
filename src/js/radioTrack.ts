@@ -1,0 +1,44 @@
+import type stations from '../stations.json';
+
+export type Station = (typeof stations)[number];
+export type RadioTrack = { title: string; artist: string };
+
+const placeholders = new Set([
+  'unknown', 'unknownartist', 'unknowntitle', 'reclama', 'publicitate',
+  'advertisement', 'radioromania', 'biniliinvinge', 'nowplayinginfogoeshere',
+]);
+
+function clean(value: string) {
+  return value.replaceAll('&amp;', '&').replace(/&#0?39;/g, "'").replaceAll('&quot;', '"')
+    .replaceAll('&nbsp;', ' ').trim().replace(/\s+/g, ' ');
+}
+
+function key(text: string) {
+  return text.normalize('NFD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+export function track(station: Station, artist: unknown, title: unknown): RadioTrack | null {
+  if (typeof artist !== 'string' || typeof title !== 'string') return null;
+  const song = { artist: clean(artist), title: clean(title) };
+  const brand = key(station.name);
+  for (const part of [song.artist, song.title]) {
+    const id = key(part);
+    if (!id || part.length > 240 || id === brand || id === brand + 'live' ||
+        placeholders.has(id) || /%packet|www\.|:\/\//i.test(part)) return null;
+  }
+  return song;
+}
+
+export function fromLine(station: Station, line: unknown, titleFirst = false): RadioTrack | null {
+  if (typeof line !== 'string') return null;
+  const parts = clean(line).split(/ [-–—] /);
+  if (parts.length >= 3 && key(parts[0]) === key(station.name)) parts.shift();
+  if (parts.length < 2) return null;
+  if (titleFirst) return track(station, parts.pop(), parts.join(' - '));
+  return track(station, parts.shift(), parts.join(' - '));
+}
+
+export function parseStreamTitle(station: Station, line: string) {
+  // National puts the artist last in ICY, but first on its website.
+  return fromLine(station, line, station.id === 'national-fm');
+}

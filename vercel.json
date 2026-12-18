@@ -1,4 +1,11 @@
 {
+  "fluid": true,
+  "functions": {
+    "api/now-playing.ts": {
+      "maxDuration": 300,
+      "supportsCancellation": true
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",

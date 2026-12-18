@@ -39,6 +39,10 @@
 }
 
 @layer base {
+  #trackTitle {
+    font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+  }
+
   :where(
     a,
     button,

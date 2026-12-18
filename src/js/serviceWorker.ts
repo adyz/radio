@@ -47,7 +47,7 @@ export function initServiceWorker(radioCore: RadioCore): void {
         }
         return Promise.resolve(false);
       }));
-      const reg = await navigator.serviceWorker.register('./sw.js');
+      const reg = await navigator.serviceWorker.register('./sw.js', { type: 'module' });
       reg.update();
     } catch (err) {
       console.error('Service Worker registration failed:', err);
