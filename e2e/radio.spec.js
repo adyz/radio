@@ -523,6 +523,10 @@ test.describe('Radio Player E2E', () => {
     await expect(page.getByRole('img', { name: 'Piesă identificată cu Shazam' })).toBeVisible();
     await page.evaluate(() => window.sendSong({ artist: 'A', title: 'B' }));
     await expect(page.getByRole('img', { name: 'Titlu transmis de post' })).toBeVisible();
+    // A broadcast update invalidates the saved match, even for the same song.
+    await page.evaluate(() => window.sendSong(null));
+    await expect(page).toHaveTitle('Europa FM');
+    await page.evaluate(() => window.sendSong({ artist: 'A', title: 'B' }));
     await page.clock.fastForward(61_000);
     await expect(page).toHaveTitle('Europa FM | A – B');
     expect(attempts).toBe(2);
@@ -570,6 +574,46 @@ test.describe('Radio Player E2E', () => {
     expect(attempts).toBe(2);
     await expect(page).toHaveTitle('Radio Pro-B România');
     await expectMediaInfo(page, 'Radio Pro-B România', 'Coji Radio Player');
+  });
+
+  test('restores a fresh Shazam title on play after reload without restarting its timer', async ({ page }) => {
+    await page.clock.install();
+    await mockStreams(page);
+    let attempts = 0;
+    await page.route('**/api/identify?station=radio-pro-b-romania', route => {
+      attempts++;
+      return route.fulfill({
+        headers: { 'Retry-After': '8' },
+        json: { title: attempts === 1 ? 'Prima' : 'A doua', artist: 'Artist' },
+      });
+    });
+    await page.goto('/');
+    const c = ui(page);
+    await c.stationPicker.click();
+    await page.getByRole('option', { name: 'Radio Pro-B România' }).click();
+    await expect(c.pauseButton).toBeVisible();
+    await page.clock.fastForward(5001);
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Prima');
+    await page.clock.fastForward(5000);
+    await page.reload();
+    await expect(page).toHaveTitle('Radio Pro-B România');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    await c.playButton.click();
+    await expect(c.pauseButton).toBeVisible();
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Prima', { timeout: 1000 });
+    await expect(page.getByRole('img', { name: 'Piesă identificată cu Shazam' })).toBeVisible();
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Prima – Artist');
+    expect(attempts).toBe(1);
+    await page.clock.fastForward(3200);
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – A doua');
+    expect(attempts).toBe(2);
+    await c.pauseButton.click();
+    await page.clock.fastForward(8500);
+    await page.reload();
+    await c.playButton.click();
+    await expect(c.pauseButton).toBeVisible();
+    await expect(page).toHaveTitle('Radio Pro-B România');
+    await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
   });
 
   test('waits for a shared capture and cancels future checks offline', async ({ page, context }) => {

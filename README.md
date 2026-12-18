@@ -79,15 +79,21 @@ inclusiv între două schimbări de piesă.
 
 ### Identificare automată cu Shazam
 
-Pe oricare dintre cele 20 de posturi, după **5 secunde de redare online
+La prima ascultare a unui post, după **5 secunde de redare online
 fără artist și titlu**, browserul face un `POST /api/identify?station=…`.
 Cât timp lipsesc datele postului, verificarea se repetă la aproximativ
 **15 secunde**, inclusiv în fundal, în limita temporizatoarelor browserului.
 Durata capturii intră în interval. Fiecare filă așteaptă răspunsul înainte
 de următoarea cerere. Nu există un proces programat care să ruleze fără ascultători.
 
-- Datele postului au prioritate. Când apar, opresc identificarea și schimbă
-  pictograma, chiar dacă piesa e aceeași. Mesajele ICY sau SSE fără titlu
+- La **reîncărcare și redare** în aceeași filă, playerul afișează imediat
+  ultima potrivire Shazam pentru acel post dacă mai e valabilă. În
+  `sessionStorage` salvează artistul, titlul și momentul următoarei
+  verificări, calculat din `Retry-After`. Reîncărcarea nu prelungește
+  intervalul. Dacă rezultatul a expirat, se aplică așteptarea de 5 secunde.
+- Datele postului au prioritate. Când apar, playerul șterge potrivirea salvată,
+  oprește identificarea și schimbă pictograma, chiar dacă piesa e aceeași.
+  Mesajele ICY sau SSE fără titlu
   nu șterg o potrivire Shazam și nu repornesc temporizatorul.
 - Pauza, oprirea, schimbarea postului sau pierderea rețelei anulează cererea
   în browser. Funcția Python poate termina operația deja începută.
@@ -118,8 +124,9 @@ păstrează fragmentele audio.
   timpul rămas până la următoarea verificare. La răspunsuri `429` consecutive,
   postul intră în pauză 30, apoi 60 și cel mult 120 de secunde. ShazamIO
   face o singură încercare pentru fiecare captură.
-- Fiecare filă activă face cereri către Vercel chiar și când primește un
-  rezultat din cache. Pe Hobby, citirile și scrierile au cote lunare.
+- Fiecare filă activă face cereri către Vercel la verificările periodice.
+  O potrivire reluată local nu necesită o cerere suplimentară de identificare.
+  Pe Hobby, citirile și scrierile au cote lunare.
   Dacă lipsește cache-ul regional, rezultatul se reutilizează local în
   fiecare proces. ShazamIO este un client neoficial, fără cheie API.
   Accesul poate fi limitat sau întrerupt. Vezi

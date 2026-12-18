@@ -1,4 +1,4 @@
-/** Persistence for the last played station. */
+import { track, type RadioTrack, type Station } from './radioTrack';
 
 const LAST_INDEX_KEY = 'lastRadioIndex';
 
@@ -11,4 +11,30 @@ export function getStoredStationIndex(stationCount: number): number | null {
 
 export function saveLastIndex(index: number): void {
   localStorage.setItem(LAST_INDEX_KEY, String(index));
+}
+
+// Keep the server's original deadline across reloads in this tab.
+export function getRecognition(station: Station, maxAge: number) {
+  const key = 'recognition:' + station.id;
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    const remaining = saved?.until - Date.now();
+    const song = track(station, saved?.artist, saved?.title);
+    if (song && remaining > 0 && remaining <= maxAge) return { song, remaining };
+    sessionStorage.removeItem(key);
+  } catch {
+    // Missing or unreadable storage falls back to the usual lookup.
+  }
+}
+
+export function saveRecognition(id: string, song: RadioTrack | null, validFor = 0) {
+  const key = 'recognition:' + id;
+  try {
+    if (song) sessionStorage.setItem(key, JSON.stringify({ ...song, until: Date.now() + validFor }));
+    else sessionStorage.removeItem(key);
+  } catch {
+    // Playback and live recognition also work when storage is disabled.
+  }
 }

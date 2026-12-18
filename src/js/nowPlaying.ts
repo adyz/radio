@@ -5,6 +5,7 @@ import type { RadioState } from './radioCore';
 import { parseStreamTitle, track, type RadioTrack } from './radioTrack';
 import { initSelector } from './selector';
 import { populateSongSearch } from './songSearch';
+import { getRecognition, saveRecognition } from './storage';
 
 const label = el('nowPlayingTrack');
 const title = el('trackTitle');
@@ -84,13 +85,16 @@ function resetRecognition() {
 
 function render(songTitle = '', songArtist = '') {
   if (!playingId || !navigator.onLine || (songTitle && songArtist)) {
+    if (playingId && songTitle && songArtist) saveRecognition(playingId, null);
     resetRecognition();
     return display(songTitle, songArtist);
   }
   // Empty ICY blocks and SSE reconnects must not restart the timer or erase a match.
   if (recognition) return;
-  display();
   const station = stations[radioSelect.selectedIndex];
+  const cached = getRecognition(station, recognitionInterval);
+  if (cached) display(cached.song.title, cached.song.artist, 'shazam');
+  else display();
   const controller = new AbortController();
   recognition = controller;
 
@@ -115,15 +119,18 @@ function render(songTitle = '', songArtist = '') {
       // Recognition is optional. Playback continues even if the request times out.
     }
     if (controller.signal.aborted) return;
-    if (song) display(song.title, song.artist, 'shazam');
-    else if (!pending) display();
     // Count sample time towards the interval. A shared lookup may already be partway through it.
-    const delay = retryAfter || recognitionInterval - (performance.now() - started);
-    nextLookup = window.setTimeout(lookup, Math.max(1000, delay));
+    const delay = Math.max(1000, retryAfter || recognitionInterval - (performance.now() - started));
+    if (!pending) {
+      saveRecognition(station.id, song, delay);
+      if (song) display(song.title, song.artist, 'shazam');
+      else display();
+    }
+    nextLookup = window.setTimeout(lookup, delay);
   }
 
-  // Give the station a chance to publish its first metadata block.
-  nextLookup = window.setTimeout(lookup, 5000);
+  // Only wait for the first metadata block when there is no fresh match to resume.
+  nextLookup = window.setTimeout(lookup, cached?.remaining ?? 5000);
 }
 
 initSelector(el('songSearch'), [label], () => {
