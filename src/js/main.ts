@@ -16,6 +16,7 @@ import { initMediaSession, connectMediaSessionCore, updateMediaSession } from '.
 import { initServiceWorker, maybeReloadForPendingServiceWorkerUpdate } from './serviceWorker';
 import { initThemeColor } from './theme';
 import { initStationSelector } from './stationSelector';
+import { prepareStream, updateNowPlaying } from './nowPlaying';
 
 declare global {
   interface Window {
@@ -110,7 +111,7 @@ const core = createRadioCore({
   setSelectedIndex: (i) => { radioSelect.selectedIndex = i; },
   playerPlay:       () => player.play(),
   playerPause:      () => player.pause(),
-  playerSetSrc:     (url) => { player.src = url; },
+  playerSetSrc:     (url) => { prepareStream(url); player.src = url; },
   playerLoad:       () => player.load(),
   playerCurrentTime: () => player.currentTime,
   loadingSound:     loadingNoiseInstance,
@@ -120,6 +121,7 @@ const core = createRadioCore({
   setErrorMsg:      (v) => errorMsg.classList.toggle('invisible', !v),
   updateMediaSession: (s) => {
     updateMediaSession(s);
+    updateNowPlaying(s);
     maybeReloadForPendingServiceWorkerUpdate(s);
   },
   saveLastIndex,

@@ -1,3 +1,5 @@
+import stations from '../stations.json';
+
 /**
  * Shared DOM references.
  *
@@ -12,6 +14,8 @@ export function el<T extends HTMLElement>(id: string): T {
 }
 
 export const radioSelect = el<HTMLSelectElement>('radioSelect');
+// The iOS app bundles the same ordered catalog. Populate before restoring selection.
+radioSelect.replaceChildren(...stations.map(({ name, url }) => new Option(name, url)));
 export const player = el<HTMLAudioElement>('player');
 export const loadingNoise = el<HTMLAudioElement>('loadingNoise');
 export const errorNoise = el<HTMLAudioElement>('errorNoise');

@@ -20,6 +20,7 @@ index.html               ← UI (butoane, poster, selector)
        ├─ theme.ts            ← theme color pe prefers-color-scheme
        ├─ soundEffects.ts     ← audioInstance: blob preload, warmUp, ensure
        ├─ mediaSession.ts     ← Now Playing + re-înregistrare handlers (iOS)
+       ├─ nowPlaying.ts       ← titlul și artistul piesei de pe postul curent
        ├─ serviceWorker.ts    ← înregistrare + reload amânat la idle
        ├─ stationSelector.ts  ← listbox accesibil (focus, keyboard, ARIA)
        └─ radioCore.ts        ← adaptor subțire: API imperativ → events
@@ -29,6 +30,73 @@ index.html               ← UI (butoane, poster, selector)
 **Principiu:** `radioMachine.ts` nu importă nimic din browser. Toate interacțiunile (audio, DOM, timere de interval) vin prin obiectul `deps` (interfața `RadioDeps`, verificată de compilator) — dependency injection. Asta permite testarea unitară fără browser real, cu un `SimulatedClock` injectat pentru delay-uri.
 
 ---
+
+## Cine cântă?
+
+Artistul apare deasupra titlului în timpul redării. Zona se golește la
+pauză, la schimbarea postului sau când postul nu anunță o piesă. Sunt folosite
+doar datele postului, fără microfon.
+
+Titlul filei urmează formatul **Kiss FM | Coldplay – Yellow**. Când lipsesc
+datele piesei sau redarea e pe pauză, rămâne numele postului. În fundal,
+metadatele ICY citite direct din audio actualizează în continuare titlul.
+Pentru SSE, fila păstrează ultima piesă cunoscută până la revenire.
+
+- **Kiss FM, Magic FM și Rock FM** permit citirea ICY în browser. Când service
+  worker-ul controlează pagina, acesta cere metadatele pe conexiunea audio,
+  separă blocurile ICY înainte de decodare și trimite titlurile către pagina
+  care a pornit fluxul. Dacă citirea directă e indisponibilă, playerul redă
+  fluxul obișnuit și primește titlurile prin SSE.
+- **SSE** folosește un singur `EventSource` pentru postul ascultat, cât pagina
+  este vizibilă și online. Browserul se abonează la `/api/now-playing?station=…`.
+  La conectare primește starea curentă, apoi doar schimbările de piesă. Un GET
+  obișnuit, fără `Accept: text/event-stream`, returnează un singur JSON sau `null`.
+- **Serverul** acceptă doar ID-uri din [catalog](src/stations.json). Ascultătorii
+  aceluiași post pe aceeași instanță împart o singură conexiune la sursă. Ultima
+  deconectare oprește citirea. Pentru posturile fără titluri ICY utile și pentru
+  FIP (HLS), serverul verifică [sursa publică](server/radioTrack.ts) la 20 de
+  secunde. Pentru restul, urmărește schimbările ICY și consultă sursa publică
+  doar dacă lipsește titlul. O eroare de metadate lasă redarea să continue.
+
+La **Radio Pro-B**, [titlul curent](https://live.radioprob.ro/8888/currentsong?sid=1)
+este adesea doar `www.radioprob.ro`. Playerul ignoră adresa și lasă locul gol
+până când postul transmite un artist și un titlu. Nu preia piese vechi din
+[istoric](https://live.radioprob.ro/8888/played?sid=1).
+
+Vite înregistrează [ruta](api/now-playing.ts) pentru `npm run dev` și `npm start`
+după build. Publicarea exclusivă a directorului `dist/` nu include ruta SSE.
+Service worker-ul exclude API-ul din cache.
+
+Pe Vercel, [configurația](vercel.json) activează Fluid Compute și anularea
+cererilor. Funcția închide SSE după 285 de secunde, înainte de
+[limita de 300 de secunde pe Hobby](https://vercel.com/docs/functions/limitations).
+Browserul se reconectează automat, independent de audio. Cât timp o instanță
+are cereri în curs, consumă din [cota de memorie](https://vercel.com/docs/functions/usage-and-pricing),
+inclusiv între două schimbări de piesă.
+
+### Caută piesa
+
+Apasă pe artist, titlu sau pe rândul **Salvează pe** pentru a deschide
+meniul cu **Spotify, YouTube și Apple Music**. Meniul folosește
+[același selector](src/js/selector.ts) ca lista de posturi. Navighezi cu
+săgețile și îl închizi cu Escape sau apăsând în afară. Piesa aleasă rămâne
+în meniu chiar dacă postul trece la următoarea. Fiecare căutare se deschide
+într-o filă nouă, fără să întrerupă redarea. Salvezi piesa pe platforma aleasă.
+
+Doar la deschiderea [meniului](src/js/songSearch.ts), browserul caută coperta
+direct la sursă, fără să treacă prin API-ul Coji sau Vercel. Pentru Kiss FM,
+Magic FM, Rock FM și FIP, consultă datele publice ale postului. Pentru celelalte
+posturi, trimite artistul și titlul la [iTunes Search API](https://performance-partners.apple.com/search-api)
+pentru România. Dacă ambele se potrivesc și piesa e disponibilă în magazin,
+afișează coperta alături de [butonul oficial iTunes](https://www.apple.com/ph/itunes/link/)
+care deschide piesa respectivă. Dacă textul nu încape lângă copertă, meniul
+centrează titlul și artistul deasupra copertei și a butonului. La schimbarea
+lățimii, browserul reașază conținutul fără să repete căutarea.
+
+Fiecare filă face cel mult o căutare iTunes
+la trei secunde și refolosește ultimul rezultat timp de un minut.
+Dacă lipsește coperta sau serviciul este ocupat, nota muzicală rămâne vizibilă
+și toate cele trei linkuri funcționează în continuare.
 
 ## Mașina de stare
 
@@ -162,7 +230,13 @@ Notă: dacă sumarul text afișează numere de linii lângă un fișier care are
 | **system pause vs user pause** | Pauza OS ≠ pauza userului | Pause neașteptat + offline → retry cu sunete; pauza userului rămâne pauză (și offline); intenția expiră după 2s |
 | **sound supervisor** | Mereu un sunet audibil | `ensure()` re-asertat periodic; eroarea nu tace niciodată singură; play înainte de stop la schimbul de sunete |
 
-### E2E tests — `e2e/radio.spec.js` (37 de teste, Playwright)
+### Metadate — Vitest
+
+`server/radioTrack.test.ts` verifică formatele posturilor, reclamele și datele expirate.
+`server/nowPlaying.test.ts` simulează fluxuri fragmentate, schimbări de piesă,
+abonări simultane, revenirea de la sursa publică la ICY și anularea cererilor.
+
+### E2E tests — `e2e/radio.spec.js` (Playwright)
 
 Testează aplicația completă în Chromium real. Stream-urile radio sunt interceptate și servite local (`test-tone.mp3`, plus un playlist HLS mock cu segmente `.ts` reale pentru stația FIP — Chromium redă `.m3u8` nativ).
 
@@ -175,7 +249,8 @@ npm run test:e2e  # playwright test
 | Grup | Test | Ce verifică |
 |---|---|---|
 | **Page load** | page loads with correct title and idle state | Title, play button vizibil, pause/stop ascunse |
-| | all radio station buttons are rendered in selector | 19 butoane în dropdown (`STATION_COUNT`) |
+| | all radio station buttons are rendered in selector | Câte un buton pentru fiecare post din catalog |
+| **Cine cântă?** | afișare și actualizare | Titlu și artist, pauză, schimbarea postului, tab ascuns, eșecul sursei și validarea cererilor |
 | **Play/Pause/Stop** | clicking play starts playback | Buton de pauză vizibil, mesaj de încărcare ascuns, numele stației în titlu |
 | | clicking stop returns to idle | Stop → play button revine |
 | **Station switching** | clicking next changes station | Titlul arată noua stație (Europa FM) |

@@ -77,16 +77,28 @@
         <svg fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" shape-rendering="geometricPrecision" viewBox="0 0 24 24" height="24" width="24" style="color: currentcolor;"><path d="M17 8.517L12 3 7 8.517m0 6.963l5 5.517 5-5.517"></path></svg>
       </button>
 
-        <!-- this will be cloned inside -->
-        <button id="new_selector__button_example" type="button" class="hidden w-full text-Brown py-4 text-md hover:bg-Red/20 active:bg-Red/20 border-0 border-b border-Border/50">Example</button>
+        <button id="new_selector__button_example" type="button" class="hidden selector-row"></button>
 
-        <div id="new_selector__content"
-          role="listbox"
-          aria-label="Posturi de radio"
-          class="hidden flex overflow-auto flex-col absolute top-0 left-0 w-full h-82 shadow-2xl border border-Border bg-White overscroll-contain rounded-3xl [scrollbar-width:thin]">
-          
-          
-          
+        <div id="new_selector__content" class="hidden selector-panel" role="listbox" aria-label="Posturi de radio"></div>
+
+        <div id="songSearch" class="hidden selector-panel" role="dialog" aria-label="Caută piesa" aria-describedby="searchTitle searchArtist">
+          <div id="songSummary" class="flex-1 content-center justify-center py-1 border-b border-Border/50">
+            <div id="searchCover" class="relative grid place-items-center rounded-xl bg-Bg text-Red" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M9 4 21 2v14a3.5 3.5 0 1 1-2-3.16V7L11 8.33V18a3.5 3.5 0 1 1-2-3.16Z"/>
+              </svg>
+            </div>
+            <div id="searchDetails" class="min-w-0">
+              <p id="searchTitle" class="font-semibold wrap-anywhere"></p>
+              <p id="searchArtist" class="line-clamp-2 text-Brown/80 wrap-anywhere"></p>
+              <a id="itunesStore" hidden class="block w-max" target="_blank" rel="noopener noreferrer">
+                <img src="./images/itunes-badge.png" width="110" height="40" alt="Deschide piesa în iTunes Store">
+              </a>
+            </div>
+          </div>
+          <a id="searchSpotify" class="selector-row" target="_blank" rel="noopener noreferrer">Spotify</a>
+          <a id="searchYouTube" class="selector-row" target="_blank" rel="noopener noreferrer">YouTube</a>
+          <a id="searchApple" class="selector-row" target="_blank" rel="noopener noreferrer">Apple Music</a>
         </div>
       </div>
 
@@ -107,12 +119,43 @@
       </button>
 
 
-      <!-- PlayerControls -->
-      <!-- Button with move down a bit on press-->
+      <!-- Reserve room for the song and its search menu in every playback state. -->
+      <div class="relative z-10 mt-4 grid h-16 grid-cols-1 place-items-center px-4 text-center text-xs">
+        <div id="loadingMsg" class="col-start-1 row-start-1 mb-5 text-Brown invisible">Se încarcă...</div>
+        <div id="errorMsg" class="col-start-1 row-start-1 mb-5 text-Red invisible">Eroare la încărcarea postului radio.</div>
+        <div role="status" aria-atomic="true" class="col-start-1 row-start-1 w-full min-w-0">
+          <button id="nowPlayingTrack" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="songSearch"
+            class="mx-auto flex h-16 w-fit max-w-full cursor-pointer flex-col justify-center rounded-lg text-center">
+            <span id="trackArtist" class="truncate text-[14px] leading-[17px] font-medium text-Brown/80"></span>
+            <span id="trackTitle" class="mt-px overflow-hidden whitespace-nowrap text-[17px] leading-5 font-semibold text-Logo"></span>
+            <span id="trackSearch" class="mt-[3px] flex items-center justify-center gap-2 whitespace-nowrap text-[11.5px] leading-[15px] font-medium text-Brown/75">
+              <span>Salvează pe</span>
+              <span class="h-px w-[13px] bg-Brown/25"></span>
+              <span class="sr-only">Spotify, YouTube sau Apple Music</span>
+              <span class="flex items-center gap-1.5" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="10.5"/>
+                  <path d="M5.05 8.95C9.15 7.6 14.6 7.8 18.9 10.1M6.15 12.35c3.6-1.08 7.85-.92 11.45 1.05M7.1 15.6c3.12-.84 6.05-.68 9.02.94"/>
+                </svg>
+                <svg width="18" height="16" viewBox="0 0 27 24">
+                  <path d="M13.5 3.8c-2.95 0-7.5.05-9.17.55-1.38.4-2.04 1.28-2.4 2.64-.68 2.45-.68 7.57 0 10.02.36 1.36 1.02 2.24 2.4 2.64 1.67.5 6.22.55 9.17.55s7.5-.05 9.17-.55c1.38-.4 2.04-1.28 2.4-2.64.68-2.45.68-7.57 0-10.02-.36-1.36-1.02-2.24-2.4-2.64C21 3.85 16.45 3.8 13.5 3.8Z"/>
+                  <path d="m11 8.4 6.3 3.6-6.3 3.6Z"/>
+                </svg>
+                <svg width="16" height="16" viewBox="0 0 24 24">
+                  <path d="M8.6 18.8V4.6L21 2.2v14.1M8.6 8.6 21 6.2"/>
+                  <ellipse cx="5.5" cy="19.1" rx="3.1" ry="2.55" transform="rotate(-15 5.5 19.1)"/>
+                  <ellipse cx="17.95" cy="16.65" rx="3.1" ry="2.55" transform="rotate(-15 17.95 16.65)"/>
+                </svg>
+              </span>
+            </span>
+          </button>
+        </div>
+      </div>
 
-      <div class="flex items-center justify-center mt-[35px] p-[2px] relative z-10">
+      <!-- PlayerControls -->
+      <div class="flex items-center justify-center p-[2px] relative z-10 *:pt-[15px] *:pb-[35px]">
         <button id="prevButton" aria-label="Postul anterior"
-          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 py-[35px] rounded-bl-3xl">
+          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 rounded-bl-3xl">
           <svg class="h-20 max-w-[20%]" viewBox="0 0 65 107" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M61.8923 103.771L3 53.4709" stroke-width="6" stroke-linecap="round" />
             <path d="M3 53.3854L61.8923 3.08551" stroke-width="6" stroke-linecap="round" />
@@ -120,7 +163,7 @@
 
         </button>
         <button id="playButton" aria-label="Redare"
-          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 py-[35px] ">
+          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15">
           <svg class="h-20 max-w-[50%]" viewBox="0 0 129 129" fill="none" xmlns="http://www.w3.org/2000/svg">
             <circle cx="64.5" cy="64.5" r="62" stroke-width="6" stroke-linecap="round" />
             <path d="M51.8684 36.2605L90.4966 64.1943L51.8684 92.1281L51.8684 36.2605Z" stroke-width="5"
@@ -128,7 +171,7 @@
           </svg>
         </button>
         <button id="pauseButton" aria-label="Pauză"
-          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 justify-center flex hidden bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 py-[35px] ">
+          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 justify-center flex hidden bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15">
           <svg class="h-20 max-w-[50%]" viewBox="0 0 129 129" fill="none" xmlns="http://www.w3.org/2000/svg">
             <circle cx="64.5" cy="64.5" r="62" stroke-width="6" stroke-linecap="round" />
             <path d="M51 38L51 96" stroke-width="6" stroke-linecap="round" />
@@ -136,29 +179,20 @@
           </svg>
         </button>
         <button id="stopButton" aria-label="Oprește"
-          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 justify-center flex hidden bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 py-[35px] ">
+          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 justify-center flex hidden bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15">
           <svg class="h-20 max-w-[50%]" viewBox="0 0 129 129" fill="none" xmlns="http://www.w3.org/2000/svg">
             <circle cx="64.5" cy="64.5" r="62" stroke-width="6" stroke-linecap="round" />
             <rect x="40" y="40" width="49" height="49" rx="4" stroke-width="5" stroke-linecap="round" />
           </svg>
         </button>
         <button id="nextButton" aria-label="Postul următor"
-          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 py-[35px] rounded-br-3xl">
+          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 rounded-br-3xl">
           <svg class="h-20 max-w-[20%]" viewBox="0 0 65 106" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M3.2146 3L62.1069 53.2999" stroke-width="6" stroke-linecap="round" />
             <path d="M62.1069 53.3854L3.21459 103.685" stroke-width="6" stroke-linecap="round" />
           </svg>
         </button>
       </div>
-
-
-
-      <div class="absolute z-10 bottom-[173px] w-full text-center text-xs">
-        <div id="loadingMsg" class="text-Brown absolute top-0 w-full text-center invisible">Se încarcă...</div>
-        <div id="errorMsg" class="text-Red absolute top-0 w-full text-center invisible">Eroare la încărcarea postului
-          radio.</div>
-      </div>
-
     </div>
 
   </main>
@@ -176,28 +210,7 @@
   </audio>
 
   <select id="radioSelect"
-    class="hidden border rounded-lg border-Border p-2 m-8 w-[70%] text-sm max-w-[540px] text-center text-Red">
-    <option value="https://live.kissfm.ro/kissfm.aacp">Kiss FM</option>
-    <option value="https://astreaming.europafm.ro:8443/europafm_aacp48k">Europa FM</option>
-    <option value="https://edge76.rcs-rds.ro/digifm/digifm.mp3?111">Digi FM</option>
-    <option value="https://live.magicfm.ro/magicfm.aacp">Magic FM</option>
-    <option value="https://astreaming.virginradio.ro:8443/virgin_aacp_64k">Virgin Radio România</option>
-    <option value="https://stream4.srr.ro:8443/romania-actualitati">Radio România Actualități</option>
-    <option value="https://edge126.rcs-rds.ro/profm/profm.mp3?1741968671569">ProFM</option>
-    <option value="https://urbanfm.ro:8777/live">Urban FM</option>
-    <option value="https://live.rockfm.ro/rockfm.aacp">Rock FM</option>
-    <option value="https://live.guerrillaradio.ro:8443/guerrilla.aac">Radio Guerrilla</option>
-    <option value="https://asculta.nationalfm.ro:9102/nfm2">National FM</option>
-    <option value="https://edge126.rcs-rds.ro/profm/dancefm.mp3?1741969012508">Dance FM</option>
-    <option value="https://live.radiovibefm.eu/8052/stream">Vibe FM</option>
-    <option value="https://stream4.srr.ro:8443/romania-cultural">Radio România Cultural</option>
-    <option value="https://stream4.srr.ro:8443/romania-muzical">Radio România Muzical</option>
-    <option value="https://live.radioprob.ro/8888/live">Radio Pro-B România</option>
-    <option value="https://stream.vanillaradio.com:8016/stream/stream">Vanilla Radio Deep</option>
-    <option value="https://smooth.vanillaradio.com:8032/live">Vanilla Radio Smooth</option>
-    <option value="https://fresh.vanillaradio.com:8028/live">Vanilla Radio Fresh</option>
-    <option value="https://stream.radiofrance.fr/fip/fip_hifi.m3u8">FIP Radio France</option>
-  </select>
+    class="hidden border rounded-lg border-Border p-2 m-8 w-[70%] text-sm max-w-[540px] text-center text-Red"></select>
 
   <!-- Creator info: Adrian Florescu (http://adrianf.com) -->
   <footer class="text-center text-xs text-Brown mt-8">

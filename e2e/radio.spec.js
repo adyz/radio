@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 
 const STREAM_URL_RE = /live\.kissfm|europafm|digifm|magicfm|virginradio|srr\.ro|profm|rockfm|guerrillaradio|nationalfm|dancefm|radiovibefm|radioprob|vanillaradio|radiofrance|\/accs3\/fip\/test-tone-\d+\.ts/;
@@ -10,7 +11,7 @@ const HLS_TEST_SEGMENT = Buffer.from(
 
 // Helper: intercept all radio stream URLs and serve our local test tone instead
 async function mockStreams(page) {
-  await page.route(STREAM_URL_RE, async (route) => {
+  await page.context().route(STREAM_URL_RE, async (route) => {
     const url = route.request().url();
     if (url.endsWith('.m3u8')) {
       await route.fulfill({
@@ -52,7 +53,7 @@ async function mockStreams(page) {
 
 // Helper: intercept streams and respond with an error
 async function mockStreamsError(page) {
-  await page.route(STREAM_URL_RE, (route) => {
+  await page.context().route(STREAM_URL_RE, (route) => {
     route.abort('internetdisconnected');
   });
 }
@@ -60,7 +61,7 @@ async function mockStreamsError(page) {
 // Helper: streams answer only after a delay, so the loading state lasts long
 // enough to interact with.
 async function mockStreamsDelayed(page, delayMs) {
-  await page.route(STREAM_URL_RE, async (route) => {
+  await page.context().route(STREAM_URL_RE, async (route) => {
     await new Promise(r => setTimeout(r, delayMs));
     await route.fulfill({
       status: 200,
@@ -72,7 +73,7 @@ async function mockStreamsDelayed(page, delayMs) {
 
 // Helper: streams never answer — the app stays in loading.
 async function mockStreamsHang(page) {
-  await page.route(STREAM_URL_RE, () => { /* never respond */ });
+  await page.context().route(STREAM_URL_RE, () => { /* never respond */ });
 }
 
 async function getStationCount(page) {
@@ -140,6 +141,18 @@ async function expectSoundPlaying(page, id) {
 // Tests
 // -------------------------------------------------------------------
 
+function songEvent(route, song) {
+  return route.fulfill({
+    contentType: 'text/event-stream',
+    body: 'retry: 60000\ndata: ' + JSON.stringify(song) + '\n\n',
+  });
+}
+
+// Never contact live broadcasters for metadata during playback tests.
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/now-playing?*', route => songEvent(route, null));
+});
+
 test.describe('Radio Player E2E', () => {
 
   test.beforeEach(async ({ page }) => {
@@ -192,6 +205,357 @@ test.describe('Radio Player E2E', () => {
     await expect(c.loadingMsg).toBeHidden();
     await expect(page).toHaveTitle('Kiss FM');
     await expectStaticFavicons(page);
+  });
+
+  test('shows the current song above the controls only while playing', async ({ page }) => {
+    const c = ui(page);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await mockStreams(page);
+    const requests = [];
+    const title = 'O piesă cu un titlu foarte lung - '.repeat(4) + 'Remix';
+    await page.route('**/api/now-playing?*', route => {
+      const id = new URL(route.request().url()).searchParams.get('station');
+      requests.push(id);
+      return songEvent(route, id === 'kiss-fm' ? { title, artist: 'A & B' } : null);
+    });
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    const status = page.getByRole('status');
+    await expect(status).toHaveText('', { useInnerText: true });
+    expect(requests).toEqual([]);
+    const y = (await c.playButton.boundingBox()).y;
+    await c.playButton.click();
+    await expect(status.getByText(title)).toBeVisible();
+    await expect(page.locator('#trackTitle')).toHaveAttribute('data-clipped', '');
+    await expect(status.getByText('A & B')).toBeVisible();
+    expect((await c.pauseButton.boundingBox()).y).toBe(y);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await expect(page).toHaveTitle(`Kiss FM | A & B – ${title}`);
+    await c.pauseButton.click();
+    await expect(status).toHaveText('', { useInnerText: true });
+    await expect(page).toHaveTitle('Kiss FM');
+    await c.playButton.click();
+    await expect(status.getByText(title)).toBeVisible();
+    await expect(page).toHaveTitle(`Kiss FM | A & B – ${title}`);
+    await c.nextButton.click();
+    await expect(status).toHaveText('', { useInnerText: true });
+    await expect(page).toHaveTitle('Europa FM');
+    await expect.poll(() => requests).toEqual(['kiss-fm', 'kiss-fm', 'europa-fm']);
+    await expect(c.pauseButton).toBeVisible();
+  });
+
+  test('opens an on-demand song search and keeps the selected track across live updates', async ({ page, context }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await mockStreams(page);
+    await page.addInitScript(() => {
+      window.EventSource = class {
+        constructor() { window.sendSong = song => this.onmessage({ data: JSON.stringify(song) }); }
+        close() {}
+      };
+    });
+    const song = { artist: 'A & B', title: 'În oraș #2 / 100%?' };
+    const requests = [];
+    const image = 'https://api.kissfm.ro/cover.png';
+    await page.route('https://api.kissfm.ro/**', route => {
+      requests.push(route.request().url());
+      if (route.request().url() === image) return route.fulfill({ path: 'src/public/images/logo.png' });
+      return route.fulfill({ json: { data: [{ stream_id: 1, track: { ...song, is_song: true, cover: { url: image } } }] } });
+    });
+    await context.route('https://www.youtube.com/**', route => route.fulfill({ body: 'Search' }));
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    await ui(page).playButton.click();
+    await page.waitForFunction(() => window.sendSong !== undefined);
+    await page.evaluate(song => window.sendSong(song), song);
+    const button = page.getByRole('button', { name: /Salvează pe/ });
+    const dialog = page.getByRole('dialog', { name: 'Caută piesa' });
+    const c = ui(page);
+    await c.stationPicker.click();
+    const bounds = await c.stationList.boundingBox();
+    await page.keyboard.press('Escape');
+    expect(requests).toEqual([]);
+    await button.hover();
+    await expect(button).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await button.press('Enter');
+    await expect(page.locator('#nowPlayingTrack')).toHaveAttribute('aria-expanded', 'true');
+    await expect(dialog.getByRole('button')).toHaveCount(0);
+    expect(await dialog.boundingBox()).toEqual(bounds);
+    await expect(dialog.getByRole('link', { name: 'Spotify' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(dialog.getByRole('link', { name: 'YouTube' })).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(dialog.getByRole('link', { name: 'Apple Music' })).toBeFocused();
+    await expect(dialog.locator('#searchCover img')).toBeVisible();
+    await expect(dialog.locator('#itunesStore')).toBeHidden();
+    expect(requests).toEqual(['https://api.kissfm.ro/api/v2/now-playing', image]);
+    await page.keyboard.press('Escape');
+    await expect(button).toBeFocused();
+    await expect(button).toHaveAttribute('aria-expanded', 'false');
+    const artist = await button.locator('#trackArtist').boundingBox();
+    const title = await button.locator('#trackTitle').boundingBox();
+    expect(title.y - artist.y - artist.height).toBeCloseTo(1);
+    const prompt = button.locator('#trackSearch');
+    await expect(button).toHaveAccessibleName(
+      `${song.artist} ${song.title} Salvează pe Spotify, YouTube sau Apple Music`);
+    await expect(prompt.locator('svg')).toHaveCount(3);
+    const poster = await c.posterButton.boundingBox();
+    const row = await prompt.boundingBox();
+    expect(row.y - title.y - title.height).toBeCloseTo(3);
+    expect(row.y + row.height).toBeLessThan((await c.pauseButton.boundingBox()).y);
+    for (const box of [artist, title, row]) {
+      expect(box.x + box.width / 2).toBeCloseTo(poster.x + poster.width / 2, 1);
+    }
+    await prompt.locator('svg').last().click();
+    await page.evaluate(() => window.sendSong({ title: 'Următoarea', artist: 'C' }));
+    await expect(dialog.getByText(song.title)).toBeVisible();
+    await expect(page).toHaveTitle('Kiss FM | C – Următoarea');
+    const term = encodeURIComponent(song.artist + ' ' + song.title);
+    const link = name => dialog.getByRole('link', { name });
+    await expect(link('Spotify')).toHaveAttribute('href', 'https://open.spotify.com/search/' + term);
+    await expect(link('Apple Music')).toHaveAttribute('href', 'https://music.apple.com/search?term=' + term);
+    expect(requests.filter(url => url !== image)).toHaveLength(1);
+    const popup = page.waitForEvent('popup');
+    await link('YouTube').click();
+    const results = await popup;
+    await expect(results).toHaveURL('https://www.youtube.com/results?search_query=' + term);
+    await results.close();
+    await expect(dialog).toBeHidden();
+    await expect(button).toContainText('Următoarea');
+    await expect(ui(page).pauseButton).toBeVisible();
+  });
+
+  test('loads matching iTunes artwork and the store link only when the song is opened', async ({ page }) => {
+    await mockStreams(page);
+    const song = { artist: 'Artist', title: 'Titlu' };
+    let apiRequests = 0;
+    await page.route('**/api/**', route => { apiRequests++; return songEvent(route, song); });
+    const lookups = [];
+    const artworkUrl100 = 'https://is1-ssl.mzstatic.com/image/cover.jpg';
+    await page.route('https://itunes.apple.com/search?*', route => {
+      lookups.push(Object.fromEntries(new URL(route.request().url()).searchParams));
+      const item = {
+        kind: 'song', artistName: song.artist, trackName: song.title, trackPrice: 3.99,
+        collectionId: 123, trackId: 456, artworkUrl100,
+      };
+      return route.fulfill({ json: { results: [
+        { ...item, artistName: 'Alt artist', trackId: 1 },
+        { ...item, trackName: 'Titlu (Live)', trackId: 2 },
+        { ...item, artworkUrl100: 'https://example.com/image.jpg', trackId: 3 },
+        item,
+      ] } });
+    });
+    await page.route(artworkUrl100, route => route.fulfill({ path: 'src/public/images/logo.png' }));
+    await page.goto('/');
+    await ui(page).nextButton.click();
+    const trigger = page.getByRole('button', { name: /Salvează pe/ });
+    await expect(trigger).toBeVisible();
+    expect(lookups).toEqual([]);
+    await trigger.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.locator('#searchCover img')).toBeVisible();
+    expect(lookups).toEqual([expect.objectContaining({ term: 'Artist Titlu', country: 'ro', entity: 'song' })]);
+    await expect(dialog.getByRole('link')).toHaveCount(4);
+    await expect(dialog.getByRole('link', { name: /iTunes Store/ })).toHaveAttribute('href',
+      'https://itunes.apple.com/ro/album/id123?i=456&app=itunes');
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 710 });
+      const cover = await dialog.locator('#searchCover img').boundingBox();
+      const badge = await dialog.locator('#itunesStore img').boundingBox();
+      expect(badge.y + badge.height).toBeCloseTo(cover.y + cover.height);
+    }
+    await page.locator('body').click({ position: { x: 10, y: 10 } });
+    await expect(dialog).toBeHidden();
+    await trigger.click();
+    await expect(dialog.locator('#itunesStore')).toBeVisible();
+    expect(lookups).toHaveLength(1);
+    expect(apiRequests).toBe(1);
+    await page.keyboard.press('Escape');
+    song.title = 'Piesă nouă';
+    await ui(page).nextButton.click();
+    await expect(trigger).toContainText(song.title);
+    await trigger.click();
+    await expect(dialog.locator('#itunesStore')).toBeHidden();
+    await expect(dialog.locator('#searchCover img')).toBeHidden();
+    await expect(dialog.getByRole('link')).toHaveCount(3);
+    expect(lookups).toHaveLength(1);
+  });
+
+  test('centers a long song and its iTunes artwork as the open menu resizes', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 710 });
+    await mockStreams(page);
+    const song = { artist: 'Coldplay', title: 'Every Teardrop Is a Waterfall' };
+    const artworkUrl100 = 'https://is1-ssl.mzstatic.com/image/cover.jpg';
+    await page.route('**/api/now-playing?*', route => songEvent(route, song));
+    await page.route(artworkUrl100, route => route.fulfill({ path: 'src/public/images/logo.png' }));
+    let lookups = 0;
+    await page.route('https://itunes.apple.com/search?*', route => {
+      lookups++;
+      return route.fulfill({ json: { results: [{
+        kind: 'song', artistName: song.artist, trackName: song.title, trackPrice: 3.99,
+        collectionId: 123, trackId: 456, artworkUrl100,
+      }] } });
+    });
+    await page.goto('/');
+    await ui(page).nextButton.click();
+    await page.getByRole('button', { name: /Salvează pe/ }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.locator('#searchCover img')).toBeVisible();
+    const spotify = dialog.getByRole('link', { name: 'Spotify' });
+    const top = (await spotify.boundingBox()).y;
+    for (const width of [390, 320, 1024]) {
+      await page.setViewportSize({ width, height: 710 });
+      await expect(async () => {
+        const cover = await dialog.locator('#searchCover img').boundingBox();
+        const badge = await dialog.locator('#itunesStore img').boundingBox();
+        const title = await dialog.getByText(song.title).evaluate(element => {
+          const text = document.createRange();
+          text.selectNodeContents(element);
+          return text.getBoundingClientRect().toJSON();
+        });
+        const stacked = title.bottom < cover.y;
+        if (width === 320) expect(stacked).toBe(true);
+        if (width === 1024) expect(stacked).toBe(false);
+        if (stacked) expect(title.x + title.width / 2).toBeCloseTo(width / 2, 0);
+        else expect(Math.abs(title.top - cover.y)).toBeLessThan(4);
+        const right = stacked ? badge.x + badge.width : Math.max(badge.x + badge.width, title.right);
+        expect((cover.x + right) / 2).toBeCloseTo(width / 2, 0);
+        expect(badge.y + badge.height).toBeCloseTo(cover.y + cover.height);
+        expect((await spotify.boundingBox()).y).toBe(top);
+      }).toPass({ timeout: 2000 });
+    }
+    expect(lookups).toBe(1);
+  });
+
+  test('keeps all three searches usable when iTunes is unavailable', async ({ page }) => {
+    await mockStreams(page);
+    await page.route('**/api/now-playing?*', route => songEvent(route, { artist: 'A', title: 'B' }));
+    await page.route('https://itunes.apple.com/search?*', route => route.fulfill({ status: 503 }));
+    await page.goto('/');
+    await ui(page).nextButton.click();
+    const response = page.waitForResponse('https://itunes.apple.com/search?*');
+    await page.getByRole('button', { name: /Salvează pe/ }).click();
+    await response;
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('link')).toHaveCount(3);
+    await expect(dialog.locator('#searchCover img')).toBeHidden();
+    await expect(dialog.locator('#itunesStore')).toBeHidden();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Tab');
+    await expect(dialog).toBeHidden();
+  });
+
+  test('reads ICY music and audio from one request without an API connection', async ({ page }) => {
+    const c = ui(page);
+    const audio = readFileSync('src/public/sounds/test-tone.mp3');
+    const song = Buffer.from("StreamTitle='KissFM - Artist - Direct';");
+    const size = Math.ceil(song.length / 16);
+    const payload = Buffer.concat([
+      audio.subarray(0, 16384), Buffer.from([size]), song, Buffer.alloc(size * 16 - song.length),
+      audio.subarray(16384),
+    ]);
+    let connections = 0;
+    let lookups = 0;
+    await page.route('**/api/now-playing?*', route => {
+      lookups++;
+      return songEvent(route, null);
+    });
+    await page.context().route(STREAM_URL_RE, route => {
+      const headers = {
+        'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Icy-MetaData',
+        'Access-Control-Expose-Headers': 'icy-metaint', 'icy-metaint': '16384',
+      };
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+      connections++;
+      expect(route.request().headers()['icy-metadata']).toBe('1');
+      return route.fulfill({ contentType: 'audio/mpeg', headers, body: payload });
+    });
+    await page.goto('/');
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+    await c.playButton.click();
+    await expect(page.getByRole('status')).toContainText('Direct');
+    await expect(page.getByRole('status')).toContainText('Artist');
+    await expect(page).toHaveTitle('Kiss FM | Artist – Direct');
+    await page.waitForFunction(() => document.getElementById('player').currentTime > 0.8);
+    expect(connections).toBe(1);
+    expect(lookups).toBe(0);
+    await c.pauseButton.click();
+    await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
+  });
+
+  test('keeps one subscription across song changes, closes when hidden and resumes on return', async ({ page }) => {
+    const c = ui(page);
+    await page.clock.install();
+    await mockStreams(page);
+    await page.addInitScript(() => {
+      window.sources = [];
+      window.EventSource = class {
+        constructor(url) {
+          this.url = url;
+          window.sources.push(this);
+        }
+        close() { this.closed = true; }
+        send(song) { this.onmessage({ data: JSON.stringify(song) }); }
+      };
+    });
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    await c.nextButton.click();
+    await page.waitForFunction(() => window.sources.length === 1);
+    const status = page.getByRole('status');
+    await page.evaluate(() => window.sources[0].send({ title: 'Piesa 1', artist: 'Artist' }));
+    await expect(status).toContainText('Piesa 1');
+    await expect(page).toHaveTitle('Europa FM | Artist – Piesa 1');
+    await page.clock.fastForward(40_001);
+    expect(await page.evaluate(() => window.sources.length)).toBe(1);
+    await page.evaluate(() => window.sources[0].send({ title: 'Piesa 2', artist: 'Altul' }));
+    await expect(status).toContainText('Piesa 2');
+    await expect(page).toHaveTitle('Europa FM | Altul – Piesa 2');
+    const setHidden = hidden => page.evaluate(value => {
+      Object.defineProperty(document, 'hidden', { value, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+    await setHidden(true);
+    await expect(page).toHaveTitle('Europa FM | Altul – Piesa 2');
+    expect(await page.evaluate(() => window.sources[0].closed)).toBe(true);
+    await setHidden(false);
+    await page.evaluate(() => {
+      window.sources[1].send({ title: 'Piesa 3', artist: 'Artist' });
+      window.sources[0].send({ title: 'Expirată', artist: 'Artist' });
+    });
+    await expect(status).toContainText('Piesa 3');
+    await expect(page).toHaveTitle('Europa FM | Artist – Piesa 3');
+    await page.evaluate(() => window.sources[1].send(null));
+    await expect(status).toHaveText('', { useInnerText: true });
+    await expect(page).toHaveTitle('Europa FM');
+    await c.pauseButton.click();
+    await expect(c.playButton).toBeVisible();
+    expect(await page.evaluate(() => window.sources[1].closed)).toBe(true);
+  });
+
+  test('switches subscriptions and keeps playing on a metadata error', async ({ page }) => {
+    const c = ui(page);
+    await mockStreams(page);
+    await page.route('**/api/now-playing?station=europa-fm', route => {
+      expect(route.request().headers().accept).toBe('text/event-stream');
+      return songEvent(route, { title: 'Piesă live', artist: 'Artist' });
+    });
+    await page.route('**/api/now-playing?station=digi-fm', route => route.fulfill({ status: 503 }));
+    await page.goto('/');
+    await page.locator('#player').evaluate(audio => { audio.loop = true; });
+    await c.nextButton.click();
+    const status = page.getByRole('status');
+    await expect(status).toContainText('Piesă live');
+    const failed = page.waitForResponse('**/api/now-playing?station=digi-fm');
+    await c.nextButton.click();
+    await failed;
+    await expect(status).toHaveText('', { useInnerText: true });
+    await expect(c.pauseButton).toBeVisible();
+    await expect(c.errorMsg).toBeHidden();
+  });
+
+  test('rejects unknown station IDs and non-GET requests to the metadata endpoint', async ({ request }) => {
+    expect((await request.get('/api/now-playing?station=https://example.com/')).status()).toBe(400);
+    expect((await request.post('/api/now-playing?station=kiss-fm')).status()).toBe(405);
   });
 
   test('clicking stop returns to idle', async ({ page }) => {
@@ -301,7 +665,7 @@ test.describe('Radio Player E2E', () => {
     // Same mock as mockStreams, plus a switch that simulates the connection
     // dropping: every stream request just hangs.
     let connectionDown = false;
-    await page.route(STREAM_URL_RE, async (route) => {
+    await page.context().route(STREAM_URL_RE, async (route) => {
       if (connectionDown) return; // nothing answers anymore
       const url = route.request().url();
       if (url.endsWith('.m3u8')) {
@@ -730,7 +1094,7 @@ test.describe('Offline — cached resources', () => {
     const c = ui(page);
     // Stream mock with a flag to simulate slow/stuck response
     let blockStream = false;
-    await page.route(
+    await page.context().route(
       STREAM_URL_RE,
       async (route) => {
         if (blockStream) return; // never respond → stays in loading
@@ -854,7 +1218,7 @@ test.describe('Offline mid-playback — always audible', () => {
     const c = ui(page);
 
     let connectionDown = false;
-    await page.route(STREAM_URL_RE, async (route) => {
+    await page.context().route(STREAM_URL_RE, async (route) => {
       if (connectionDown) {
         await route.abort('internetdisconnected');
         return;

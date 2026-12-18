@@ -1,5 +1,11 @@
 import { defineConfig } from 'vite';
+import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
+import nowPlaying from './api/now-playing';
+
+function installNowPlaying(server) {
+  server.middlewares.use('/api/now-playing', nowPlaying);
+}
 
 // Inline the built CSS into <style> in index.html — keeps the zero
 // render-blocking-request optimization from the old build.mjs.
@@ -33,7 +39,7 @@ function inlineCssPlugin() {
 
 export default defineConfig({
   root: 'src',
-  // src/public is copied verbatim to the output root: sw.js, manifest.json,
+  // src/public is copied verbatim to the output root: manifest.json,
   // sounds/, images/, downloads/, js/keepAlive.js (worker loaded by URL).
   publicDir: 'public',
   build: {
@@ -43,10 +49,11 @@ export default defineConfig({
     outDir: '../dist',
     emptyOutDir: true,
     rollupOptions: {
+      input: { index: resolve('src/index.html'), sw: resolve('src/sw.js') },
       output: {
         // Stable, hash-free names: sw.js precaches fixed paths and is
         // hand-written; its network-first strategy makes hashes unnecessary.
-        entryFileNames: 'js/[name].js',
+        entryFileNames: chunk => chunk.name === 'sw' ? 'sw.js' : 'js/[name].js',
         chunkFileNames: 'js/[name].js',
         assetFileNames: 'assets/[name][extname]',
       },
@@ -56,5 +63,13 @@ export default defineConfig({
   esbuild: {
     pure: ['console.log', 'console.info', 'console.debug'],
   },
-  plugins: [tailwindcss(), inlineCssPlugin()],
+  plugins: [
+    tailwindcss(),
+    inlineCssPlugin(),
+    {
+      name: 'now-playing',
+      configureServer: installNowPlaying,
+      configurePreviewServer: installNowPlaying,
+    },
+  ],
 });

@@ -39,6 +39,10 @@
 }
 
 @layer base {
+  #trackTitle, #searchTitle {
+    font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+  }
+
   :where(
     a,
     button,
@@ -101,5 +105,71 @@
       background-color: Canvas;
       box-shadow: none;
     }
+  }
+}
+
+@layer components {
+  #posterImage, #new_selector__button {
+    translate: 0 -7px;
+  }
+
+  #trackSearch svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  #trackTitle[data-clipped] {
+    mask-image: linear-gradient(to left, transparent, black 1.5em);
+  }
+
+  main:has(.selector-panel:not(.hidden)) #nowPlayingTrack {
+    visibility: hidden;
+  }
+
+  #songSummary {
+    @apply grid grid-cols-[auto_minmax(0,auto)] items-center gap-3 px-3;
+
+    #searchCover { @apply size-16 sm:size-20; }
+    #searchTitle { @apply line-clamp-3 text-base leading-[19px]; }
+    #searchArtist { @apply mt-1 text-sm leading-[17px]; }
+
+    &[data-layout] {
+      @apply items-end text-balance;
+      --gap: clamp(8px, 10vw - 24px, 12px);
+      column-gap: var(--gap);
+      padding-inline: var(--gap);
+
+      #searchCover { @apply size-22; }
+      #itunesStore { @apply mt-2; }
+    }
+
+    &[data-layout="compact"] {
+      #searchCover { @apply size-25; }
+      #searchTitle { @apply leading-[18px]; }
+      #searchArtist { @apply mt-0.5 leading-4; }
+      #itunesStore { @apply mt-1.5; }
+    }
+
+    &[data-layout="stacked"] {
+      @apply flex flex-wrap gap-y-0 text-center;
+
+      #searchCover { @apply size-[50px]; }
+      #searchDetails { @apply contents; }
+      #searchTitle, #searchArtist { @apply order-first basis-full; }
+      #searchTitle { @apply line-clamp-2 leading-[18px]; }
+      #searchArtist { @apply mt-[3px] mb-3 leading-4; }
+      #itunesStore { @apply mt-0; }
+    }
+  }
+
+  .selector-panel {
+    @apply absolute top-0 left-0 flex h-82 w-full flex-col overflow-auto overscroll-contain rounded-3xl border border-Border bg-White text-Brown shadow-2xl [scrollbar-width:thin];
+  }
+
+  .selector-row {
+    @apply w-full shrink-0 cursor-pointer border-b border-Border/50 py-4 text-center hover:bg-Red/20 active:bg-Red/20;
   }
 }

@@ -1,15 +1,17 @@
+import { streamWithTitles } from './js/icyStream';
+
 // Service Worker — app shell + offline support
 // Bump APP_CACHE version when static files change to force re-cache.
 // Bump SOUND_CACHE version when sound files change.
 
-const APP_CACHE_NAME = 'radio-app-v6';
+const APP_CACHE_NAME = 'radio-app-v18';
 const CACHE_NAME = 'radio-images-v3';
 const SOUND_CACHE_NAME = 'radio-sounds-v2';
 const MAX_CACHED_IMAGES = 30;
 
 // App shell — everything needed to render the page offline.
 // CSS is inlined into index.html at build time; all app JS is bundled
-// into js/script.js (stable, hash-free names — see vite.config.js).
+// into js/index.js (stable, hash-free names — see vite.config.js).
 const APP_SHELL = [
   './',
   './index.html',
@@ -20,6 +22,7 @@ const APP_SHELL = [
   './images/favicon.svg',
   './images/favicon.png',
   './images/logo.png',
+  './images/itunes-badge.png',
   './images/icons/icon-192x192.png',
   './images/icons/icon-512x512.png',
   './images/icons/maskable-192x192.png',
@@ -77,12 +80,35 @@ async function trimCache() {
   }
 }
 
+// Only the next matching audio request from this tab is eligible. A different
+// player (or a previous session on the same station) has its own message port.
+const pending = new Map();
+self.addEventListener('message', event => {
+  if (event.data?.type !== 'listen-icy' || !event.source?.id || !event.ports[0]) return;
+  const id = event.source.id;
+  const job = { url: event.data.url, port: event.ports[0] };
+  pending.set(id, job);
+  setTimeout(() => {
+    if (pending.get(id) === job) pending.delete(id);
+  }, 6000);
+});
+
 // Serve cached Cloudinary images, sound files, and app shell when offline
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
+  const reqUrl = new URL(url, self.location.origin);
+
+  const job = pending.get(event.clientId);
+  if (job?.url === url && event.request.destination === 'audio') {
+    pending.delete(event.clientId);
+    event.respondWith(streamWithTitles(event.request, job.port));
+    return;
+  }
+
+  // Live metadata must never be restored from an offline app shell.
+  if (reqUrl.origin === self.location.origin && reqUrl.pathname.startsWith('/api/')) return;
 
   // Sound files — cache-first (pre-cached at install, same-origin /sounds/ only)
-  const reqUrl = new URL(url, self.location.origin);
   if (
     event.request.method === 'GET' &&
     reqUrl.origin === self.location.origin &&
