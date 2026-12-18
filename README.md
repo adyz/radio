@@ -33,7 +33,7 @@ index.html               ← UI (butoane, poster, selector)
 
 ## Cine cântă?
 
-Titlul și artistul apar deasupra comenzilor în timpul redării. Zona se golește la
+Artistul apare deasupra titlului în timpul redării. Zona se golește la
 pauză, la schimbarea postului sau când postul nu anunță o piesă. Sunt folosite
 doar datele postului, fără microfon.
 
@@ -71,7 +71,7 @@ inclusiv între două schimbări de piesă.
 
 ### Caută piesa
 
-Apasă pe titlu, artist sau pe rândul **Găsește piesa pe** pentru a deschide
+Apasă pe artist, titlu sau pe rândul **Găsește piesa pe** pentru a deschide
 meniul cu **Spotify, YouTube și Apple Music**. Meniul folosește
 [același selector](src/js/selector.ts) ca lista de posturi. Navighezi cu
 săgețile și îl închizi cu Escape sau apăsând în afară. Piesa aleasă rămâne

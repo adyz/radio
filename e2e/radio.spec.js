@@ -289,17 +289,18 @@ test.describe('Radio Player E2E', () => {
     await page.keyboard.press('Escape');
     await expect(button).toBeFocused();
     await expect(button).toHaveAttribute('aria-expanded', 'false');
-    const title = await button.locator('#trackTitle').boundingBox();
     const artist = await button.locator('#trackArtist').boundingBox();
-    expect(artist.y - title.y - title.height).toBeCloseTo(1);
+    const title = await button.locator('#trackTitle').boundingBox();
+    expect(title.y - artist.y - artist.height).toBeCloseTo(1);
     const prompt = button.locator('#trackSearch');
-    await expect(button).toHaveAccessibleName(/Găsește piesa pe Spotify, YouTube sau Apple Music/);
+    await expect(button).toHaveAccessibleName(
+      `${song.artist} ${song.title} Găsește piesa pe Spotify, YouTube sau Apple Music`);
     await expect(prompt.locator('svg')).toHaveCount(3);
     const poster = await c.posterButton.boundingBox();
     const row = await prompt.boundingBox();
-    expect(row.y - artist.y - artist.height).toBeCloseTo(3);
+    expect(row.y - title.y - title.height).toBeCloseTo(3);
     expect(row.y + row.height).toBeLessThan((await c.pauseButton.boundingBox()).y);
-    for (const box of [title, artist, row]) {
+    for (const box of [artist, title, row]) {
       expect(box.x + box.width / 2).toBeCloseTo(poster.x + poster.width / 2, 1);
     }
     await prompt.locator('svg').last().click();
