@@ -119,28 +119,43 @@
       </button>
 
 
-      <!-- Reserve the same two lines in every state so controls never move. -->
-      <div class="relative z-10 mt-4 grid h-11 grid-cols-1 place-items-center px-4 text-center text-xs">
-        <div id="loadingMsg" class="col-start-1 row-start-1 text-Brown invisible">Se încarcă...</div>
-        <div id="errorMsg" class="col-start-1 row-start-1 text-Red invisible">Eroare la încărcarea postului radio.</div>
+      <!-- Reserve room for the song and its search menu in every playback state. -->
+      <div class="relative z-10 mt-4 grid h-16 grid-cols-1 place-items-center px-4 text-center text-xs">
+        <div id="loadingMsg" class="col-start-1 row-start-1 mb-5 text-Brown invisible">Se încarcă...</div>
+        <div id="errorMsg" class="col-start-1 row-start-1 mb-5 text-Red invisible">Eroare la încărcarea postului radio.</div>
         <div role="status" aria-atomic="true" class="col-start-1 row-start-1 w-full min-w-0">
           <button id="nowPlayingTrack" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="songSearch"
-            class="inline-flex h-11 max-w-full cursor-pointer items-center gap-3 rounded-lg pr-1 pl-5">
-            <span class="min-w-0 text-center">
-              <span id="trackTitle" class="block overflow-hidden whitespace-nowrap text-[17px] leading-5 font-semibold text-Logo"></span>
-              <span id="trackArtist" class="mt-px block truncate text-[14px] leading-[17px] font-medium text-Brown/80"></span>
+            class="mx-auto flex h-16 w-fit max-w-full cursor-pointer flex-col justify-center rounded-lg text-center">
+            <span id="trackTitle" class="overflow-hidden whitespace-nowrap text-[17px] leading-5 font-semibold text-Logo"></span>
+            <span id="trackArtist" class="mt-px truncate text-[14px] leading-[17px] font-medium text-Brown/80"></span>
+            <span id="trackSearch" class="mt-[3px] flex items-center justify-center gap-2 whitespace-nowrap text-[11.5px] leading-[15px] font-medium text-Brown/75">
+              <span>Găsește piesa pe</span>
+              <span class="h-px w-[13px] bg-Brown/25"></span>
+              <span class="sr-only">Spotify, YouTube sau Apple Music</span>
+              <span class="flex items-center gap-1.5" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="10.5"/>
+                  <path d="M5.05 8.95C9.15 7.6 14.6 7.8 18.9 10.1M6.15 12.35c3.6-1.08 7.85-.92 11.45 1.05M7.1 15.6c3.12-.84 6.05-.68 9.02.94"/>
+                </svg>
+                <svg width="18" height="16" viewBox="0 0 27 24">
+                  <path d="M13.5 3.8c-2.95 0-7.5.05-9.17.55-1.38.4-2.04 1.28-2.4 2.64-.68 2.45-.68 7.57 0 10.02.36 1.36 1.02 2.24 2.4 2.64 1.67.5 6.22.55 9.17.55s7.5-.05 9.17-.55c1.38-.4 2.04-1.28 2.4-2.64.68-2.45.68-7.57 0-10.02-.36-1.36-1.02-2.24-2.4-2.64C21 3.85 16.45 3.8 13.5 3.8Z"/>
+                  <path d="m11 8.4 6.3 3.6-6.3 3.6Z"/>
+                </svg>
+                <svg width="16" height="16" viewBox="0 0 24 24">
+                  <path d="M8.6 18.8V4.6L21 2.2v14.1M8.6 8.6 21 6.2"/>
+                  <ellipse cx="5.5" cy="19.1" rx="3.1" ry="2.55" transform="rotate(-15 5.5 19.1)"/>
+                  <ellipse cx="17.95" cy="16.65" rx="3.1" ry="2.55" transform="rotate(-15 17.95 16.65)"/>
+                </svg>
+              </span>
             </span>
-            <svg aria-hidden="true" class="shrink-0 fill-Red" width="4" height="18" viewBox="0 0 4 18">
-              <circle cx="2" cy="2.5" r="1.6"/><circle cx="2" cy="9" r="1.6"/><circle cx="2" cy="15.5" r="1.6"/>
-            </svg>
           </button>
         </div>
       </div>
 
       <!-- PlayerControls -->
-      <div class="flex items-center justify-center p-[2px] relative z-10">
+      <div class="flex items-center justify-center p-[2px] relative z-10 *:pt-[15px] *:pb-[35px]">
         <button id="prevButton" aria-label="Postul anterior"
-          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 py-[35px] rounded-bl-3xl">
+          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 rounded-bl-3xl">
           <svg class="h-20 max-w-[20%]" viewBox="0 0 65 107" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M61.8923 103.771L3 53.4709" stroke-width="6" stroke-linecap="round" />
             <path d="M3 53.3854L61.8923 3.08551" stroke-width="6" stroke-linecap="round" />
@@ -148,7 +163,7 @@
 
         </button>
         <button id="playButton" aria-label="Redare"
-          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 py-[35px] ">
+          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15">
           <svg class="h-20 max-w-[50%]" viewBox="0 0 129 129" fill="none" xmlns="http://www.w3.org/2000/svg">
             <circle cx="64.5" cy="64.5" r="62" stroke-width="6" stroke-linecap="round" />
             <path d="M51.8684 36.2605L90.4966 64.1943L51.8684 92.1281L51.8684 36.2605Z" stroke-width="5"
@@ -156,7 +171,7 @@
           </svg>
         </button>
         <button id="pauseButton" aria-label="Pauză"
-          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 justify-center flex hidden bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 py-[35px] ">
+          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 justify-center flex hidden bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15">
           <svg class="h-20 max-w-[50%]" viewBox="0 0 129 129" fill="none" xmlns="http://www.w3.org/2000/svg">
             <circle cx="64.5" cy="64.5" r="62" stroke-width="6" stroke-linecap="round" />
             <path d="M51 38L51 96" stroke-width="6" stroke-linecap="round" />
@@ -164,14 +179,14 @@
           </svg>
         </button>
         <button id="stopButton" aria-label="Oprește"
-          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 justify-center flex hidden bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 py-[35px] ">
+          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 justify-center flex hidden bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15">
           <svg class="h-20 max-w-[50%]" viewBox="0 0 129 129" fill="none" xmlns="http://www.w3.org/2000/svg">
             <circle cx="64.5" cy="64.5" r="62" stroke-width="6" stroke-linecap="round" />
             <rect x="40" y="40" width="49" height="49" rx="4" stroke-width="5" stroke-linecap="round" />
           </svg>
         </button>
         <button id="nextButton" aria-label="Postul următor"
-          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 py-[35px] rounded-br-3xl">
+          class="stroke-Red hover:stroke-Brown active:stroke-Brown w-1/3 flex justify-center bg-gradient-to-b hover:from-transparent hover:to-Red/10 active:from-transparent active:to-Red/15 rounded-br-3xl">
           <svg class="h-20 max-w-[20%]" viewBox="0 0 65 106" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M3.2146 3L62.1069 53.2999" stroke-width="6" stroke-linecap="round" />
             <path d="M62.1069 53.3854L3.21459 103.685" stroke-width="6" stroke-linecap="round" />

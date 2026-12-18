@@ -64,7 +64,6 @@ function render(songTitle = '', songArtist = '') {
   label.hidden = !songTitle || !songArtist;
   title.textContent = songTitle;
   artist.textContent = songArtist;
-  label.setAttribute('aria-label', label.hidden ? '' : 'Caută piesa „' + songTitle + '” — ' + songArtist);
   fitLines();
 }
 

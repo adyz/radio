@@ -221,7 +221,7 @@ test.describe('Radio Player E2E', () => {
     await page.goto('/');
     await page.locator('#player').evaluate(audio => { audio.loop = true; });
     const status = page.getByRole('status');
-    await expect(status).toHaveText('');
+    await expect(status).toHaveText('', { useInnerText: true });
     expect(requests).toEqual([]);
     const y = (await c.playButton.boundingBox()).y;
     await c.playButton.click();
@@ -232,11 +232,11 @@ test.describe('Radio Player E2E', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
     await expect(page).toHaveTitle('Kiss FM');
     await c.pauseButton.click();
-    await expect(status).toHaveText('');
+    await expect(status).toHaveText('', { useInnerText: true });
     await c.playButton.click();
     await expect(status.getByText(title)).toBeVisible();
     await c.nextButton.click();
-    await expect(status).toHaveText('');
+    await expect(status).toHaveText('', { useInnerText: true });
     await expect(page).toHaveTitle('Europa FM');
     await expect.poll(() => requests).toEqual(['kiss-fm', 'kiss-fm', 'europa-fm']);
     await expect(c.pauseButton).toBeVisible();
@@ -265,7 +265,7 @@ test.describe('Radio Player E2E', () => {
     await ui(page).playButton.click();
     await page.waitForFunction(() => window.sendSong !== undefined);
     await page.evaluate(song => window.sendSong(song), song);
-    const button = page.getByRole('button', { name: /Caută piesa/ });
+    const button = page.getByRole('button', { name: /Găsește piesa pe/ });
     const dialog = page.getByRole('dialog', { name: 'Caută piesa' });
     const c = ui(page);
     await c.stationPicker.click();
@@ -291,12 +291,18 @@ test.describe('Radio Player E2E', () => {
     await expect(button).toHaveAttribute('aria-expanded', 'false');
     const title = await button.locator('#trackTitle').boundingBox();
     const artist = await button.locator('#trackArtist').boundingBox();
-    const dots = button.locator('svg');
-    const icon = await dots.boundingBox();
     expect(artist.y - title.y - title.height).toBeCloseTo(1);
-    expect(icon.height).toBeGreaterThan(icon.width);
-    expect(icon.y + icon.height / 2).toBeCloseTo((title.y + artist.y + artist.height) / 2);
-    await dots.click();
+    const prompt = button.locator('#trackSearch');
+    await expect(button).toHaveAccessibleName(/Găsește piesa pe Spotify, YouTube sau Apple Music/);
+    await expect(prompt.locator('svg')).toHaveCount(3);
+    const poster = await c.posterButton.boundingBox();
+    const row = await prompt.boundingBox();
+    expect(row.y - artist.y - artist.height).toBeCloseTo(3);
+    expect(row.y + row.height).toBeLessThan((await c.pauseButton.boundingBox()).y);
+    for (const box of [title, artist, row]) {
+      expect(box.x + box.width / 2).toBeCloseTo(poster.x + poster.width / 2, 1);
+    }
+    await prompt.locator('svg').last().click();
     await page.evaluate(() => window.sendSong({ title: 'Următoarea', artist: 'C' }));
     await expect(dialog.getByText(song.title)).toBeVisible();
     const term = encodeURIComponent(song.artist + ' ' + song.title);
@@ -337,7 +343,7 @@ test.describe('Radio Player E2E', () => {
     await page.route(artworkUrl100, route => route.fulfill({ path: 'src/public/images/logo.png' }));
     await page.goto('/');
     await ui(page).nextButton.click();
-    const trigger = page.getByRole('button', { name: /Caută piesa/ });
+    const trigger = page.getByRole('button', { name: /Găsește piesa pe/ });
     await expect(trigger).toBeVisible();
     expect(lookups).toEqual([]);
     await trigger.click();
@@ -377,7 +383,7 @@ test.describe('Radio Player E2E', () => {
     await page.goto('/');
     await ui(page).nextButton.click();
     const response = page.waitForResponse('https://itunes.apple.com/search?*');
-    await page.getByRole('button', { name: /Caută piesa/ }).click();
+    await page.getByRole('button', { name: /Găsește piesa pe/ }).click();
     await response;
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('link')).toHaveCount(3);
@@ -422,7 +428,7 @@ test.describe('Radio Player E2E', () => {
     expect(connections).toBe(1);
     expect(lookups).toBe(0);
     await c.pauseButton.click();
-    await expect(page.getByRole('status')).toHaveText('');
+    await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
   });
 
   test('keeps one subscription across song changes, closes when hidden and resumes on return', async ({ page }) => {
@@ -456,7 +462,7 @@ test.describe('Radio Player E2E', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     }, hidden);
     await setHidden(true);
-    await expect(status).toHaveText('');
+    await expect(status).toHaveText('', { useInnerText: true });
     expect(await page.evaluate(() => window.sources[0].closed)).toBe(true);
     await setHidden(false);
     await page.evaluate(() => {
@@ -465,7 +471,7 @@ test.describe('Radio Player E2E', () => {
     });
     await expect(status).toContainText('Piesa 3');
     await page.evaluate(() => window.sources[1].send(null));
-    await expect(status).toHaveText('');
+    await expect(status).toHaveText('', { useInnerText: true });
     await c.pauseButton.click();
     await expect(c.playButton).toBeVisible();
     expect(await page.evaluate(() => window.sources[1].closed)).toBe(true);
@@ -487,7 +493,7 @@ test.describe('Radio Player E2E', () => {
     const failed = page.waitForResponse('**/api/now-playing?station=digi-fm');
     await c.nextButton.click();
     await failed;
-    await expect(status).toHaveText('');
+    await expect(status).toHaveText('', { useInnerText: true });
     await expect(c.pauseButton).toBeVisible();
     await expect(c.errorMsg).toBeHidden();
   });

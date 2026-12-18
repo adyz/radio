@@ -109,7 +109,18 @@
 }
 
 @layer components {
-  /* Keep the menu dots distinct from an ellipsis on a long track name. */
+  #posterImage, #new_selector__button {
+    translate: 0 -7px;
+  }
+
+  #trackSearch svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
   #trackTitle[data-clipped] {
     mask-image: linear-gradient(to left, transparent, black 1.5em);
   }

@@ -71,8 +71,8 @@ inclusiv între două schimbări de piesă.
 
 ### Caută piesa
 
-Cele trei puncte verticale din dreapta indică meniul piesei. Apasă pe puncte,
-titlu sau artist pentru a căuta pe **Spotify, YouTube sau Apple Music**. Meniul folosește
+Apasă pe titlu, artist sau pe rândul **Găsește piesa pe** pentru a deschide
+meniul cu **Spotify, YouTube și Apple Music**. Meniul folosește
 [același selector](src/js/selector.ts) ca lista de posturi. Navighezi cu
 săgețile și îl închizi cu Escape sau apăsând în afară. Piesa aleasă rămâne
 în meniu chiar dacă postul trece la următoarea. Fiecare căutare se deschide
