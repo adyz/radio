@@ -105,11 +105,17 @@ trimite doar ID-ul postului la abonare și primește piesa prin SSE, inclusiv
   fereastră, serverul trimite piesa imediat unui nou ascultător pe aceeași
   instanță. La **reîncărcare și redare** în aceeași filă, playerul o poate
   restaura imediat din `sessionStorage`, fără să prelungească valabilitatea.
+- Doar pe **Pro-B**, Python aplică filtrul [`max_skew` din ShazamIO](https://pypi.org/project/shazamio/0.9.0/#when-a-match-may-be-wrong)
+  înainte de a scrie în cache. O diferență de tempo sau frecvență mai mare
+  de **0,1%** față de înregistrarea de referință contează ca o captură fără
+  potrivire. Filtrul reduce identificările greșite, dar poate respinge și
+  o piesă redată la altă viteză sau tonalitate. Piesele acceptate apar de
+  la prima identificare, fără o a doua cerere.
 - Pe **Pro-B**, când Shazam termină analiza unui fragment fără să găsească
   piesa (HTTP 200 cu `null`), serverul trimite `{"source":"shazam","matched":false}`.
   Playerul retrage imediat titlul anterior din interfață, din filă, din comenzile
   media și din cache-ul filei. Același lucru se întâmplă dacă rezultatul gol
-  provine din cache-ul regional. O piesă nouă apare la prima potrivire.
+  provine din cache-ul regional.
 - O captură în curs (`202`), o eroare temporară sau o limitare (`429`) păstrează
   ultima piesă cel mult **90 de secunde** de la ultima confirmare. Pe celelalte
   posturi, aceeași regulă se aplică și unei capturi nerecunoscute. Un `null`
@@ -171,7 +177,7 @@ Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
 
 La un răspuns `status=200`, câmpul `match` arată dacă există o piesă validă.
 Pentru Pro-B, `match=true` include în `track` artistul și titlul transmise prin
-SSE. Un `match=false` nu reînnoiește termenul de afișare de 90 de secunde.
+SSE. Un `match=false` include și rezultatele respinse de filtrul de pe Pro-B.
 Compară ora și titlul cu `python=miss` pentru o captură nouă și cu `python=hit`
 sau `cache=hit` pentru un rezultat reutilizat. Jurnalul nu păstrează audio.
 

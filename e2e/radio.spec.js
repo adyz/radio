@@ -520,6 +520,31 @@ test.describe('Radio Player E2E', () => {
   const send = (page, song) => page.evaluate(data => window.sources[0].send(data), song);
   const match = { title: 'Piesa mea', artist: 'Artist', source: 'shazam', validForMs: 8000 };
 
+  test('ignores both old subscriptions after switching from Pro-B to Vanilla and back', async ({ page }) => {
+    const c = await startProB(page);
+    await c.nextButton.click();
+    await page.waitForFunction(() => window.sources.length === 2);
+    await c.prevButton.click();
+    await page.waitForFunction(() => window.sources.length === 3);
+    expect(await page.evaluate(() => window.sources.map(s => [s.url, s.closed]))).toEqual([
+      ['/api/now-playing?station=radio-pro-b-romania', true],
+      ['/api/now-playing?station=vanilla-radio-deep', true],
+      ['/api/now-playing?station=radio-pro-b-romania', false],
+    ]);
+    await page.evaluate(song => {
+      const [old, vanilla, current] = window.sources;
+      current.send(song);
+      vanilla.send({ ...song, title: 'Vanilla' });
+      old.send({ ...song, title: 'Old' });
+      old.send({ source: 'shazam', matched: false });
+    }, match);
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
+    await expect(page.locator('#trackTitle')).toHaveText(match.title);
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa mea – Artist');
+    expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('recognition:radio-pro-b-romania')).title))
+      .toBe(match.title);
+  });
+
   test('updates Pro-B in place on the same connection and ignores messages after pause', async ({ page }) => {
     await page.route('https://itunes.apple.com/**', route => route.fulfill({ json: { results: [] } }));
     const c = await startProB(page);

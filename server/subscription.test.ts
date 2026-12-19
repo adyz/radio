@@ -9,9 +9,9 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function open(headers = { accept: 'text/event-stream' }) {
+function open(headers = { accept: 'text/event-stream' }, station = 'europa-fm') {
   const request = Object.assign(new EventEmitter(), {
-    method: 'GET', url: '/api/now-playing?station=europa-fm', headers,
+    method: 'GET', url: '/api/now-playing?station=' + station, headers,
   });
   const response = Object.assign(new EventEmitter(), {
     setHeader: vi.fn(), writeHead: vi.fn().mockReturnThis(), write: vi.fn(), end: vi.fn(),
@@ -35,6 +35,48 @@ it('keeps the SSE connection alive and ends before the Vercel timeout', async ()
   await done;
   expect(response.end).toHaveBeenCalledTimes(1);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('keeps reversed Python responses on their own SSE streams and drops a late result after reconnect', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('VERCEL', '');
+  const pending = new Map<string, (title: string) => void>();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname !== '/api/identify') return new Response(null, { status: 503 });
+    // Let even aborted requests complete, in the order chosen by the test.
+    return new Promise<Response>(resolve => pending.set(searchParams.get('station')!,
+      title => resolve(Response.json({ artist: 'Artist', title }))));
+  }));
+  const pro = 'radio-pro-b-romania', vanilla = 'vanilla-radio-deep';
+  const a = open(undefined, pro), b = open(undefined, vanilla);
+  const titles = (stream: typeof a) => stream.response.write.mock.calls
+    .map(([line]) => line as string).filter(line => line.startsWith('data: {'))
+    .map(line => JSON.parse(line.slice(6)).title);
+  await vi.advanceTimersByTimeAsync(5000);
+  pending.get(vanilla)!('Vanilla');
+  await vi.advanceTimersByTimeAsync(1000);
+  pending.get(pro)!('Pro-B');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(titles(a)).toEqual(['Pro-B']);
+  expect(titles(b)).toEqual(['Vanilla']);
+  b.response.emit('close');
+  await b.done;
+
+  await vi.advanceTimersByTimeAsync(15_000);
+  const late = pending.get(pro)!;
+  a.response.emit('close');
+  await a.done;
+  const next = open(undefined, pro);
+  await vi.advanceTimersByTimeAsync(5000);
+  pending.get(pro)!('Next');
+  await vi.advanceTimersByTimeAsync(0);
+  late('Old');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(titles(next)).toEqual(['Next']);
+  expect(titles(a)).toEqual(['Pro-B']);
+  next.response.emit('close');
+  await next.done;
 });
 
 it('cancels the upstream on disconnect and drops heartbeat and renewal timers', async () => {

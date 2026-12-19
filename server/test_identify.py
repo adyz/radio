@@ -78,10 +78,37 @@ class Identify(unittest.TestCase):
             for response in requests:
                 self.assertEqual(response.result(), (200, {"title": "Piesa", "artist": "Artist"}))
             sample.assert_awaited_once_with("radio-pro-b-romania")
-            recognize.assert_awaited_once_with(b"mp3")
+            recognize.assert_awaited_once_with(b"mp3", max_skew=0.001)
             with patch.object(api.time, "time", return_value=api.time.time() + 15):
                 self.assertEqual(request()[0], 200)
             self.assertEqual(recognize.await_count, 2)
+
+    def test_only_pro_b_filters_skewed_matches_before_caching(self):
+        song = {"artist": "Artist", "title": "Title"}
+        # Exercise the installed ShazamIO filter. Stub fingerprinting and the
+        # external response so no live audio or network request is needed.
+        with patch.object(api, "sample", return_value=b"mp3"), \
+                patch("shazamio.api.Recognizer") as core, \
+                patch.object(api.Shazam, "send_recognize_request_v2") as send:
+            core.return_value.recognize_bytes = AsyncMock()
+            for station, time_skew, frequency_skew, expected in [
+                ("radio-pro-b-romania", 0.00005, -0.00008, song),
+                ("radio-pro-b-romania", 0.01443, 0, None),
+                ("radio-pro-b-romania", 0, -0.00354, None),
+                ("vanilla-radio-deep", 0.01443, -0.00354, song),
+            ]:
+                with self.subTest(station=station, time=time_skew, frequency=frequency_skew):
+                    self.shared.clear()
+                    api.recent.clear()
+                    send.reset_mock()
+                    send.return_value = {
+                        "matches": [{"timeskew": time_skew, "frequencyskew": frequency_skew}],
+                        "track": {"title": "Title", "subtitle": "Artist"},
+                    }
+                    self.assertEqual(request(query="station=" + station), (200, expected))
+                    api.recent.clear()
+                    self.assertEqual(request(query="station=" + station), (200, expected))
+                    send.assert_awaited_once()
 
     def test_no_match_does_not_invent_a_track(self):
         with patch.object(api, "sample", return_value=b"mp3"), \
