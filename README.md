@@ -119,14 +119,22 @@ păstrează fragmentele audio.
 
 #### Cache comun pe post și consum
 
-- În același proces Python, capturile pentru un post se execută pe rând.
-  Instanțele din aceeași regiune împart rezultatul, inclusiv `null`, prin [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache).
-  Fereastra de 15 secunde începe la pornirea capturii. Dacă durează mai mult,
-  rezultatul rămâne disponibil cel puțin o secundă.
-- O instanță care vede o captură în curs răspunde cu `202`. Serverul
-  Node verifică din nou după 4 secunde. Titlul rămâne afișat între timp.
-  Marcajul din cache expiră după 26 de secunde. Rezervarea nu e atomică,
-  așa că două instanțe pornite simultan pot face identificări duble.
+- Fiecare instanță Node verifică [rezultatul regional](server/recognitionCache.ts)
+  înainte să apeleze Python. Ambele funcții folosesc aceeași cheie în
+  [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache), cu spațiul
+  de nume `recognition-v1` și ID-ul postului. Doar Python scrie în cache.
+- Node trimite prin SSE o piesă încă valabilă. Respectă și un rezultat gol,
+  o eroare temporară sau o pauză cerută de Shazam, fără o nouă invocare Python.
+  Dacă înregistrarea lipsește, a expirat sau nu poate fi citită, apelează Python.
+- Fereastra de 15 secunde începe la pornirea capturii. Dacă durează mai mult,
+  rezultatul rămâne disponibil cel puțin o secundă. Instanțele care au
+  reutilizat rezultatul așteaptă încă 1,2 secunde după expirare înainte de
+  următoarea citire, pentru ca prima instanță să poată începe noua captură.
+  Acest interval nu prelungește valabilitatea piesei.
+- O captură în curs are un marcaj `202` timp de cel mult 26 de secunde.
+  Node recitește cache-ul după cel mult 4 secunde. În același proces Python,
+  capturile unui post se execută pe rând. Între procese, rezervarea nu e
+  atomică. Două instanțe pot porni capturi simultane pe un cache gol.
 - `X-Recognition-Cache` indică `hit` sau `miss`, iar `Retry-After` indică
   timpul rămas până la următoarea verificare. La răspunsuri `429` consecutive,
   postul intră în pauză 30, apoi 60 și cel mult 120 de secunde. ShazamIO
@@ -138,6 +146,25 @@ păstrează fragmentele audio.
   fiecare proces. ShazamIO este un client neoficial, fără cheie API.
   Accesul poate fi limitat sau întrerupt. Vezi
   [termenii Apple, secțiunea F](https://www.apple.com/legal/internet-services/itunes/ro/terms.html).
+
+#### Verificare în jurnalele Vercel
+
+În Runtime Logs, filtrează după `station=radio-pro-b-romania` pentru Pro-B.
+Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
+și proces, `listeners` numără conexiunile SSE active după fiecare `sse=join`
+și `sse=leave`. Două file ale aceluiași utilizator pot conta de două ori.
+
+| Mesaj | Ce măsoară |
+| --- | --- |
+| `cache=hit` | Node a găsit rezultatul sau marcajul în cache și a evitat apelul Python. |
+| `python=start` | Node a inițiat o cerere de identificare. |
+| `python=hit` sau `python=miss` | Python a reutilizat o înregistrare sau a inițiat o captură. |
+| `shazam=start` | Python a obținut fragmentul audio și a pornit recunoașterea. |
+
+Pentru numărul de conexiuni simultane, însumează ultima valoare `listeners`
+pe fiecare instanță la același moment. Pentru a compara invocările Python
+cu recunoașterile începute, numără separat `python=start` și `shazam=start`
+în același interval. Logurile aplicației nu conțin date despre ascultători.
 
 #### Testare locală
 

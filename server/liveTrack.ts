@@ -1,5 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { track, type RadioTrack, type Station } from '../src/js/radioTrack.js';
 import { subscribe } from './nowPlaying.js';
+import { readRecognition } from './recognitionCache.js';
+
+// Identifies this in-memory channel registry across concurrent SSE requests.
+const instance = randomUUID().slice(0, 8);
 
 const interval = 15_000;
 type LiveTrack = RadioTrack & { source?: 'shazam'; validForMs?: number };
@@ -52,6 +57,11 @@ class LiveChannel {
     if (!this.latest) this.startRecognition();
   }
 
+  private log(event: string) {
+    if (!process.env.VERCEL) return;
+    console.info(`radio instance=${instance} station=${this.station.id} listeners=${this.listeners.size} ${event}`);
+  }
+
   private publish(song: RadioTrack | null, validForMs = 0) {
     this.latest = song;
     this.freshUntil = validForMs ? Date.now() + validForMs : 0;
@@ -82,13 +92,30 @@ class LiveChannel {
   }
 
   private async follow(signal: AbortSignal) {
+    const cached = await readRecognition(this.station).catch(() => {
+      this.log('cache=error');
+    });
+    if (signal.aborted) return;
+    if (cached) {
+      this.log(`cache=hit status=${cached.status} match=${!!cached.song}`);
+      if (cached.song) this.publish(cached.song, cached.delay);
+      // Let the worker doing the capture renew the record before followers
+      // check again. Never extend the song's cache lifetime by this offset.
+      const offset = cached.status === 202 ? 0 : 1200;
+      if (!signal.aborted) this.schedule(signal, cached.delay + offset);
+      return;
+    }
+
     const identify = this.listeners.values().next().value;
-    if (signal.aborted || !identify) return;
+    if (!identify) return;
+    this.log('python=start');
     const started = Date.now();
     let song: RadioTrack | null = null;
     let retryAfter = 0;
     try {
       const response = await identify(this.station, signal);
+      const cache = response.headers.get('X-Recognition-Cache') || 'unknown';
+      this.log(`python=${cache} status=${response.status}`);
       retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       if (response.status === 429 && !retryAfter) retryAfter = 30_000;
       if (response.status === 200) {
@@ -98,7 +125,7 @@ class LiveChannel {
         await response.body?.cancel();
       }
     } catch {
-      // An unavailable recognition service must not interrupt station data.
+      this.log(signal.aborted ? 'python=cancelled' : 'python=error');
     }
     if (signal.aborted) return;
     const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
@@ -109,9 +136,12 @@ class LiveChannel {
 
   add(listener: Listener, identify: Identify) {
     this.listeners.set(listener, identify);
+    this.log('sse=join');
     this.replay(listener);
     return () => {
-      if (!this.listeners.delete(listener) || this.listeners.size) return;
+      if (!this.listeners.delete(listener)) return;
+      this.log('sse=leave');
+      if (this.listeners.size) return;
       this.stopRecognition();
       this.stopRadio();
       channels.delete(this.station.id);

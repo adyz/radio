@@ -5,6 +5,14 @@ import { recognizer, subscribeLive } from './liveTrack';
 const station = stations.find(item => item.id === 'radio-pro-b-romania')!;
 const song = { artist: 'Artist', title: 'Piesa' };
 const recognized = { ...song, source: 'shazam' };
+const cache = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('@vercel/functions', () => ({
+  getCache(options: { namespace: string }) {
+    if (options.namespace !== 'recognition-v1') throw new Error('Must match api/identify.py');
+    return cache;
+  },
+}));
+
 const radio = vi.hoisted(() => ({
   stop: vi.fn(),
   send: (_song: typeof song | null) => {},
@@ -19,12 +27,15 @@ vi.mock('./nowPlaying.js', () => ({
 beforeEach(() => {
   vi.useFakeTimers();
   radio.stop.mockClear();
+  cache.get.mockReset().mockResolvedValue(null);
+  vi.stubEnv('VERCEL', '');
 });
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -133,4 +144,87 @@ it('only calls a configured deployment and never forwards cookies to a different
   expect(options.headers.get('cookie')).toBe('_vercel_jwt=test');
   expect(options.headers.get('X-Coji-Action')).toBe('identify');
   expect(options).toMatchObject({ method: 'POST', redirect: 'error' });
+});
+
+it('shares a pending Python capture and its result across eight listeners without invoking Python', async () => {
+  vi.stubEnv('VERCEL', '1');
+  const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const now = Date.now() / 1000;
+  cache.get.mockResolvedValueOnce({ status: '202 Accepted', owner: 'other', until: now + 26 })
+    .mockResolvedValueOnce({ status: '200 OK', song, until: now + 15 });
+  const identify = vi.fn(async () => match());
+  const listeners = Array.from({ length: 8 }, () => vi.fn());
+  const stops = listeners.map(listener => subscribeLive(station, listener, identify));
+  await advance(5000);
+  expect(cache.get).toHaveBeenCalledOnce();
+  expect(cache.get).toHaveBeenCalledWith(station.id);
+  await advance(4000);
+  expect(cache.get).toHaveBeenCalledTimes(2);
+  for (const listener of listeners) {
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 6000 });
+  }
+  await advance(6000);
+  expect(identify).not.toHaveBeenCalled();
+  await advance(1200);
+  expect(identify).toHaveBeenCalledTimes(1);
+  stops.forEach(stop => stop());
+  const records = log.mock.calls.map(([message]) => message);
+  expect(records.filter(line => line.includes('sse=join'))).toHaveLength(8);
+  expect(records.filter(line => line.includes('sse=leave'))).toHaveLength(8);
+  expect(records.at(-1)).toMatch(/listeners=0 sse=leave/);
+  expect(new Set(records.map(line => line.split(' ')[1])).size).toBe(1);
+  expect(records).toContainEqual(expect.stringContaining('listeners=8 cache=hit status=200 match=true'));
+  expect(records).toContainEqual(expect.stringContaining('listeners=8 python=start'));
+});
+
+it.each([
+  ['429 Too Many Requests', 60],
+  ['502 Bad Gateway', 15],
+  ['200 OK', 8],
+])('waits out a shared %s without polling Python or clearing the last match', async (status, seconds) => {
+  vi.stubEnv('VERCEL', '1');
+  const listener = vi.fn();
+  const identify = vi.fn(async () => match());
+  cache.get.mockResolvedValueOnce(null).mockImplementationOnce(async () =>
+    ({ status, until: Date.now() / 1000 + seconds, song: null }));
+  const stop = subscribeLive(station, listener, identify);
+  await advance(13_000 + seconds * 1000);
+  expect(cache.get).toHaveBeenCalledTimes(2);
+  expect(identify).toHaveBeenCalledOnce();
+  expect(listener).toHaveBeenCalledOnce();
+  await advance(1200);
+  expect(identify).toHaveBeenCalledTimes(2);
+  stop();
+});
+
+it('falls back to Python when the regional record is expired, malformed or unavailable', async () => {
+  vi.stubEnv('VERCEL', '1');
+  cache.get.mockResolvedValueOnce({ status: '429 Too Many Requests', until: Date.now() / 1000 - 1 })
+    .mockResolvedValueOnce({ status: '200 OK', until: Date.now() / 1000 + 14, song: {} })
+    .mockRejectedValueOnce(new Error('unavailable'));
+  const identify = vi.fn(async () => match());
+  const stop = subscribeLive(station, vi.fn(), identify);
+  await advance(21_000);
+  expect(identify).toHaveBeenCalledTimes(3);
+  stop();
+});
+
+it('ignores a late cache read when radio data returns or the last listener leaves', async () => {
+  vi.stubEnv('VERCEL', '1');
+  const listener = vi.fn(), identify = vi.fn();
+  let resolve!: (value: unknown) => void;
+  cache.get.mockImplementation(() => new Promise(done => { resolve = done; }));
+  const stop = subscribeLive(station, listener, identify);
+  await advance(5000);
+  radio.send(song);
+  resolve({ status: '200 OK', until: Date.now() / 1000 + 10, song });
+  await advance(1);
+  expect(listener).toHaveBeenCalledExactlyOnceWith(song);
+  radio.send(null);
+  await advance(5000);
+  stop();
+  resolve(null);
+  await advance(30_000);
+  expect(identify).not.toHaveBeenCalled();
+  expect(cache.get).toHaveBeenCalledTimes(2);
 });

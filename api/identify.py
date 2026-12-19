@@ -65,6 +65,7 @@ async def identify(station):
         audio = await sample(station)
         # The default client retries some errors up to 20 times, including 429.
         async with HTTPClient(ExponentialRetry(attempts=1)) as client:
+            print(f"radio station={station} shazam=start", flush=True)
             result = await Shazam(http_client=client).recognize(audio)
         if not isinstance(result.get("matches"), list):
             raise ValueError("Unexpected recognition response")
