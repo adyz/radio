@@ -6,14 +6,15 @@ import nowPlaying from '../api/now-playing';
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
-function open() {
+function open(headers = { accept: 'text/event-stream' }) {
   const request = Object.assign(new EventEmitter(), {
-    method: 'GET', url: '/api/now-playing?station=europa-fm', headers: { accept: 'text/event-stream' },
+    method: 'GET', url: '/api/now-playing?station=europa-fm', headers,
   });
   const response = Object.assign(new EventEmitter(), {
-    setHeader: vi.fn(), write: vi.fn(), end: vi.fn(),
+    setHeader: vi.fn(), writeHead: vi.fn().mockReturnThis(), write: vi.fn(), end: vi.fn(),
   });
   const done = nowPlaying(request as IncomingMessage, response as unknown as ServerResponse);
   return { request, response, done };
@@ -48,4 +49,43 @@ it('cancels the upstream on disconnect and drops heartbeat and renewal timers', 
   await vi.advanceTimersByTimeAsync(0);
   expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('delivers a single Python match to both SSE responses and stops after the last disconnect', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('VERCEL', '');
+  const lookups = vi.fn(() => Response.json({ artist: 'A', title: 'B' }, { headers: { 'Retry-After': '8' } }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+    url === 'http://127.0.0.1:8765/api/identify?station=europa-fm' ? lookups() : Response.json({ songs: [] })));
+  const a = open(), b = open();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(lookups).toHaveBeenCalledOnce();
+  const event = 'data: {"artist":"A","title":"B","source":"shazam","validForMs":8000}\n\n';
+  expect(a.response.write).toHaveBeenCalledWith(event);
+  expect(b.response.write).toHaveBeenCalledWith(event);
+  a.response.emit('close');
+  await a.done;
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(lookups).toHaveBeenCalledTimes(2);
+  b.response.emit('close');
+  await b.done;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(lookups).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('blocks cross-site SSE and keeps JSON requests independent of recognition', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(async () => Response.json({ songs: [] }));
+  vi.stubGlobal('fetch', fetch);
+  const headers = { accept: 'text/event-stream', 'sec-fetch-site': 'cross-site' };
+  const denied = open(headers);
+  await denied.done;
+  expect(denied.response.writeHead).toHaveBeenCalledWith(403);
+  expect(fetch).not.toHaveBeenCalled();
+  const json = open({ accept: 'application/json' });
+  await vi.advanceTimersByTimeAsync(15_000);
+  await json.done;
+  expect(json.response.end).toHaveBeenCalledWith('null');
+  expect(fetch).toHaveBeenCalledOnce();
 });

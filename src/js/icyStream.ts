@@ -22,7 +22,6 @@ export async function streamWithTitles(request: Request, port: MessagePort) {
     const audio = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, output) { parse(chunk, part => output.enqueue(part)); },
     }));
-    port.postMessage(null); // The stream owns metadata, including silent blocks.
     return new Response(audio, {
       headers: {
         'Content-Type': response.headers.get('content-type') || 'audio/aac',

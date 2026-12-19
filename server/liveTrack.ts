@@ -1,0 +1,133 @@
+import { track, type RadioTrack, type Station } from '../src/js/radioTrack.js';
+import { subscribe } from './nowPlaying.js';
+
+const interval = 15_000;
+type LiveTrack = RadioTrack & { source?: 'shazam'; validForMs?: number };
+type Listener = (song: LiveTrack | null) => void;
+type Identify = (station: Station, signal: AbortSignal) => Promise<Response>;
+
+// Only call the project's own Python route. An incoming Host header can
+// select a known deployment alias, never supply a destination.
+export function recognizer(host?: string, cookies?: string): Identify {
+  const { VERCEL, VERCEL_URL, VERCEL_BRANCH_URL, VERCEL_ENV, VERCEL_PROJECT_PRODUCTION_URL } = process.env;
+  const production = VERCEL_ENV === 'production' ? VERCEL_PROJECT_PRODUCTION_URL : undefined;
+  const sameHost = host && [VERCEL_URL, VERCEL_BRANCH_URL, production].includes(host);
+  const target = sameHost ? host : production || VERCEL_URL;
+  const base = VERCEL ? target && 'https://' + target : 'http://127.0.0.1:8765';
+  const headers = new Headers({ 'X-Coji-Action': 'identify' });
+  // Protected Vercel previews require the same-origin deployment cookie.
+  if (VERCEL && sameHost) {
+    const auth = cookies?.split(/;\s*/).find(cookie => cookie.startsWith('_vercel_jwt='));
+    if (auth) headers.set('Cookie', auth);
+  }
+  return async (station, signal) => {
+    if (!base) throw new Error('Missing deployment URL');
+    return fetch(base + '/api/identify?station=' + encodeURIComponent(station.id), {
+      method: 'POST', headers, redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    });
+  };
+}
+
+class LiveChannel {
+  private listeners = new Map<Listener, Identify>();
+  private stopRadio: () => void;
+  private recognition?: AbortController;
+  private timer?: ReturnType<typeof setTimeout>;
+  private latest?: RadioTrack | null;
+  private freshUntil = 0;
+
+  constructor(private station: Station) {
+    this.stopRadio = subscribe(station, song => {
+      if (song) {
+        this.stopRecognition();
+      } else {
+        // An empty ICY block must not erase a Shazam match.
+        if (this.freshUntil) return;
+        this.startRecognition();
+      }
+      this.publish(song);
+    });
+    // The source may be silent or still connecting.
+    if (!this.latest) this.startRecognition();
+  }
+
+  private publish(song: RadioTrack | null, validForMs = 0) {
+    this.latest = song;
+    this.freshUntil = validForMs ? Date.now() + validForMs : 0;
+    for (const listener of this.listeners.keys()) this.replay(listener);
+  }
+
+  private replay(listener: Listener) {
+    if (this.latest === undefined) return;
+    if (!this.latest || !this.freshUntil) return listener(this.latest);
+    const validForMs = this.freshUntil - Date.now();
+    if (validForMs > 0) listener({ ...this.latest, source: 'shazam', validForMs });
+  }
+
+  private startRecognition() {
+    if (this.recognition) return;
+    this.recognition = new AbortController();
+    this.schedule(this.recognition.signal, 5000);
+  }
+
+  private stopRecognition() {
+    clearTimeout(this.timer);
+    this.recognition?.abort();
+    this.recognition = undefined;
+  }
+
+  private schedule(signal: AbortSignal, delay: number) {
+    this.timer = setTimeout(() => this.follow(signal), delay);
+  }
+
+  private async follow(signal: AbortSignal) {
+    const identify = this.listeners.values().next().value;
+    if (signal.aborted || !identify) return;
+    const started = Date.now();
+    let song: RadioTrack | null = null;
+    let retryAfter = 0;
+    try {
+      const response = await identify(this.station, signal);
+      retryAfter = Number(response.headers.get('Retry-After')) * 1000;
+      if (response.status === 429 && !retryAfter) retryAfter = 30_000;
+      if (response.status === 200) {
+        const data = await response.json();
+        song = track(this.station, data?.artist, data?.title);
+      } else {
+        await response.body?.cancel();
+      }
+    } catch {
+      // An unavailable recognition service must not interrupt station data.
+    }
+    if (signal.aborted) return;
+    const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
+    // Reconfirmations renew the display timeout even for identical text.
+    if (song) this.publish(song, Math.min(interval, delay));
+    if (!signal.aborted) this.schedule(signal, delay);
+  }
+
+  add(listener: Listener, identify: Identify) {
+    this.listeners.set(listener, identify);
+    this.replay(listener);
+    return () => {
+      if (!this.listeners.delete(listener) || this.listeners.size) return;
+      this.stopRecognition();
+      this.stopRadio();
+      channels.delete(this.station.id);
+    };
+  }
+}
+
+// Only SSE listeners keep recognition alive. A one-shot GET still uses
+// the underlying broadcaster subscription without starting a lookup.
+const channels = new Map<string, LiveChannel>();
+
+export function subscribeLive(station: Station, listener: Listener, identify: Identify) {
+  let channel = channels.get(station.id);
+  if (!channel) {
+    channel = new LiveChannel(station);
+    channels.set(station.id, channel);
+  }
+  return channel.add(listener, identify);
+}

@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import stations from '../src/stations.json' with { type: 'json' };
 import { subscribe } from '../server/nowPlaying.js';
+import { recognizer, subscribeLive } from '../server/liveTrack.js';
 
 // Shared by the Vercel function and Vite's development and preview servers.
 export default async function nowPlaying(req: IncomingMessage, res: ServerResponse) {
@@ -17,6 +18,10 @@ export default async function nowPlaying(req: IncomingMessage, res: ServerRespon
   }
 
   const live = req.headers.accept?.includes('text/event-stream');
+  if (live && req.headers['sec-fetch-site'] === 'cross-site') {
+    res.writeHead(403).end();
+    return;
+  }
   res.setHeader('Content-Type', live ? 'text/event-stream; charset=utf-8' : 'application/json; charset=utf-8');
   if (live) res.write('retry: 3000\n\n');
 
@@ -32,14 +37,17 @@ export default async function nowPlaying(req: IncomingMessage, res: ServerRespon
       }
       res.once('close', finish);
       req.once('aborted', finish);
-      unsubscribe = subscribe(station, song => {
-        if (res.destroyed || res.writableEnded) return;
-        if (live) res.write('data: ' + JSON.stringify(song) + '\n\n');
-        else {
+      if (live) {
+        unsubscribe = subscribeLive(station, song => {
+          if (!res.destroyed && !res.writableEnded) res.write('data: ' + JSON.stringify(song) + '\n\n');
+        }, recognizer(req.headers.host, req.headers.cookie));
+      } else {
+        unsubscribe = subscribe(station, song => {
+          if (res.destroyed || res.writableEnded) return;
           res.end(JSON.stringify(song));
           finish();
-        }
-      });
+        });
+      }
     });
   } finally {
     clearInterval(heartbeat);

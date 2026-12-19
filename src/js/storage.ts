@@ -22,7 +22,7 @@ export function getRecognition(station: Station, maxAge: number) {
     const saved = JSON.parse(raw);
     const remaining = saved?.until - Date.now();
     const song = track(station, saved?.artist, saved?.title);
-    if (song && remaining > 0 && remaining <= maxAge) return { song, remaining };
+    if (song && remaining > 0 && remaining <= maxAge) return song;
     sessionStorage.removeItem(key);
   } catch {
     // Missing or unreadable storage falls back to the usual lookup.

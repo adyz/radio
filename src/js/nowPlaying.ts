@@ -11,16 +11,14 @@ const label = el('nowPlayingTrack');
 const title = el('trackTitle');
 const artist = el('trackArtist');
 const trackSource = el('trackSource');
-const recognitionInterval = 15_000;
+const maxCacheMs = 15_000;
 const recognitionDisplayLimit = 90_000;
-let recognition: AbortController | undefined;
-let nextLookup: number | undefined;
 let trackExpiry: number | undefined;
 let playingId: string | undefined;
 let events: EventSource | undefined;
 let timer: number | undefined;
 let channel: MessagePort | undefined;
-let streamSong: RadioTrack | null | undefined;
+let streamSong: RadioTrack | null = null;
 let retryStation: string | undefined;
 
 // Only these stations allow both the ICY preflight and the interval header.
@@ -29,7 +27,7 @@ const direct = new Set(['kiss-fm', 'magic-fm', 'rock-fm']);
 export function prepareStream(url: string) {
   channel?.close();
   channel = undefined;
-  streamSong = undefined;
+  streamSong = null;
   if (!url) return;
   const station = stations[radioSelect.selectedIndex];
   const worker = navigator.serviceWorker?.controller;
@@ -41,7 +39,9 @@ export function prepareStream(url: string) {
   channel = port1;
   port1.onmessage = event => {
     if (channel !== port1) return;
-    streamSong = event.data === null ? null : parseStreamTitle(station, event.data);
+    const next = event.data === null ? null : parseStreamTitle(station, event.data);
+    if (!next && streamSong === null) return;
+    streamSong = next;
     if (playingId === station.id) sync();
   };
   try {
@@ -79,66 +79,26 @@ function display(songTitle = '', songArtist = '', source: 'radio' | 'shazam' = '
   fitLines();
 }
 
-function showRecognition(song: RadioTrack) {
-  // Renew even if the song text hasn't changed. A failed sample or rate limit
-  // leaves the last match on screen, without extending its display lifetime.
+function clearExpiry() {
   window.clearTimeout(trackExpiry);
-  trackExpiry = window.setTimeout(() => display(), recognitionDisplayLimit);
+  trackExpiry = undefined;
+}
+
+function showRecognition(song: RadioTrack) {
+  // SSE reconfirmations renew the deadline even if the text hasn't changed.
+  window.clearTimeout(trackExpiry);
+  trackExpiry = window.setTimeout(() => {
+    trackExpiry = undefined;
+    display();
+  }, recognitionDisplayLimit);
   display(song.title, song.artist, 'shazam');
 }
 
-function resetRecognition() {
-  window.clearTimeout(nextLookup);
-  window.clearTimeout(trackExpiry);
-  recognition?.abort();
-  recognition = undefined;
-}
-
-function render(songTitle = '', songArtist = '') {
-  if (!playingId || !navigator.onLine || (songTitle && songArtist)) {
-    if (playingId && songTitle && songArtist) saveRecognition(playingId, null);
-    resetRecognition();
-    return display(songTitle, songArtist);
-  }
-  // Empty ICY blocks and SSE reconnects must not restart the timer or erase a match.
-  if (recognition) return;
-  const station = stations[radioSelect.selectedIndex];
-  const cached = getRecognition(station, recognitionInterval);
-  if (cached) showRecognition(cached.song);
-  else display();
-  const controller = new AbortController();
-  recognition = controller;
-
-  async function lookup() {
-    const started = performance.now();
-    let song: RadioTrack | null = null;
-    let retryAfter = 0;
-    try {
-      const response = await fetch('/api/identify?station=' + encodeURIComponent(station.id), {
-        method: 'POST', headers: { 'X-Coji-Action': 'identify' },
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
-      });
-      retryAfter = Number(response.headers.get('Retry-After')) * 1000;
-      if (response.status === 429 && !retryAfter) retryAfter = 30_000;
-      if (response.ok && response.status !== 202) {
-        const data = await response.json();
-        song = track(station, data?.artist, data?.title);
-      }
-    } catch {
-      // Recognition is optional. Playback continues even if the request times out.
-    }
-    if (controller.signal.aborted) return;
-    // Count sample time towards the interval. A shared lookup may already be partway through it.
-    const delay = Math.max(1000, retryAfter || recognitionInterval - (performance.now() - started));
-    if (song) {
-      saveRecognition(station.id, song, delay);
-      showRecognition(song);
-    }
-    nextLookup = window.setTimeout(lookup, delay);
-  }
-
-  // Only wait for the first metadata block when there is no fresh match to resume.
-  nextLookup = window.setTimeout(lookup, cached?.remaining ?? 5000);
+function showBroadcast(song: RadioTrack | null) {
+  if (!song && trackExpiry !== undefined) return;
+  clearExpiry();
+  if (playingId && song) saveRecognition(playingId, null);
+  display(song?.title, song?.artist);
 }
 
 initSelector(el('songSearch'), [label], () => {
@@ -153,45 +113,60 @@ initSelector(el('songSearch'), [label], () => {
 function listen(id: string) {
   timer = undefined;
   if (!('EventSource' in window)) return;
+  const station = stations[radioSelect.selectedIndex];
   const source = new EventSource('/api/now-playing?station=' + encodeURIComponent(id));
   events = source;
   source.onmessage = event => {
     if (events !== source) return;
     window.clearTimeout(timer);
     timer = undefined;
+    let data;
     try {
-      const song = JSON.parse(event.data);
-      if (typeof song?.title === 'string' && typeof song?.artist === 'string') {
-        render(song.title, song.artist);
-      } else {
-        render();
-      }
+      data = JSON.parse(event.data);
     } catch {
-      render();
+      return;
+    }
+    const song = track(station, data?.artist, data?.title);
+    if (song && data.source === 'shazam') {
+      const ttl = Number(data.validForMs);
+      if (ttl > 0 && ttl <= maxCacheMs) saveRecognition(id, song, ttl);
+      showRecognition(song);
+    } else {
+      showBroadcast(song);
     }
   };
   source.onerror = () => {
     if (events !== source) return;
-    // Keep the label across a normal SSE renewal. EventSource retries on
-    // disconnect, but a failed HTTP response can close it permanently.
+    // EventSource renews normal SSE disconnects on its own. A failed
+    // HTTP response can close it permanently and needs an explicit retry.
     if (source.readyState === EventSource.CLOSED) {
       window.clearTimeout(timer);
-      render();
-      timer = window.setTimeout(sync, 60_000);
+      showBroadcast(null);
+      timer = window.setTimeout(() => listen(id), 60_000);
     } else if (timer === undefined) {
-      timer = window.setTimeout(() => render(), 10_000);
+      timer = window.setTimeout(() => showBroadcast(null), 10_000);
     }
   };
 }
 
 function sync() {
   window.clearTimeout(timer);
+  timer = undefined;
   events?.close();
   events = undefined;
-  if (!playingId || !navigator.onLine) return render();
-  if (streamSong !== undefined) return render(streamSong?.title, streamSong?.artist);
-  render();
   const id = playingId;
+  if (!id || !navigator.onLine) {
+    clearExpiry();
+    return display();
+  }
+  // Prefer inline ICY. If it only contains branding, use the same SSE
+  // fallback as other stations until the stream supplies a real title.
+  if (streamSong) return showBroadcast(streamSong);
+  if (trackExpiry === undefined) {
+    const cached = getRecognition(stations[radioSelect.selectedIndex], maxCacheMs);
+    if (cached) showRecognition(cached);
+    else display();
+  }
   if (channel) timer = window.setTimeout(() => listen(id), 750);
   else listen(id);
 }
@@ -202,7 +177,7 @@ export function updateNowPlaying(state: RadioState) {
   if (state === 'idle') retryStation = undefined;
   const id = state === 'playing' ? stations[radioSelect.selectedIndex].id : undefined;
   if (id === playingId) return;
-  resetRecognition();
+  clearExpiry();
   playingId = id;
   sync();
 }
