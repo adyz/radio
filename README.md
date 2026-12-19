@@ -33,8 +33,8 @@ index.html               ← UI (butoane, poster, selector)
 
 ## Cine cântă?
 
-Artistul apare deasupra titlului în timpul redării. Pictograma de lângă
-titlu arată sursa piesei. Antena indică datele publicate de post prin ICY
+Artistul apare deasupra titlului în timpul redării. Pictograma centrată
+deasupra artistului arată sursa piesei. Antena indică datele publicate de post prin ICY
 sau prin sursele sale publice. Sigla Shazam indică recunoașterea audio.
 La pauză sau la schimbarea postului, playerul șterge piesa.
 
@@ -93,13 +93,16 @@ de următoarea cerere. Nu există un proces programat care să ruleze fără asc
   intervalul. Dacă rezultatul a expirat, se aplică așteptarea de 5 secunde.
 - Datele postului au prioritate. Când apar, playerul șterge potrivirea salvată,
   oprește identificarea și schimbă pictograma, chiar dacă piesa e aceeași.
-  Mesajele ICY sau SSE fără titlu
-  nu șterg o potrivire Shazam și nu repornesc temporizatorul.
+  Mesajele ICY sau SSE fără titlu nu șterg o potrivire Shazam și nu repornesc
+  temporizatorul.
 - Pauza, oprirea, schimbarea postului sau pierderea rețelei anulează cererea
   în browser. Funcția Python poate termina operația deja începută.
-- Rezultatul apare în player, în titlul filei și în comenzile media.
-  Dacă următoarea captură nu identifică o piesă sau apare o eroare, zona
-  se golește și redarea continuă.
+- În timpul redării, o captură nerecunoscută, o eroare sau o limitare
+  temporară (`429`) păstrează ultima piesă în player, în titlul filei și
+  în comenzile media. O piesă nouă o înlocuiește imediat. Fiecare potrivire
+  Shazam, inclusiv reconfirmarea aceleiași piese, permite afișarea timp de
+  cel mult **90 de secunde**. Apoi titlul dispare, iar verificările continuă.
+  Această limită de afișare nu prelungește cache-ul comun sau pe cel din filă.
 
 [Funcția Python](api/identify.py) acceptă doar ID-uri din [catalog](src/stations.json).
 Citește aproximativ 12 secunde de MP3 sau AAC direct de la post și păstrează

@@ -12,8 +12,10 @@ const title = el('trackTitle');
 const artist = el('trackArtist');
 const trackSource = el('trackSource');
 const recognitionInterval = 15_000;
+const recognitionDisplayLimit = 90_000;
 let recognition: AbortController | undefined;
 let nextLookup: number | undefined;
+let trackExpiry: number | undefined;
 let playingId: string | undefined;
 let events: EventSource | undefined;
 let timer: number | undefined;
@@ -77,8 +79,17 @@ function display(songTitle = '', songArtist = '', source: 'radio' | 'shazam' = '
   fitLines();
 }
 
+function showRecognition(song: RadioTrack) {
+  // Renew even if the song text hasn't changed. A failed sample or rate limit
+  // leaves the last match on screen, without extending its display lifetime.
+  window.clearTimeout(trackExpiry);
+  trackExpiry = window.setTimeout(() => display(), recognitionDisplayLimit);
+  display(song.title, song.artist, 'shazam');
+}
+
 function resetRecognition() {
   window.clearTimeout(nextLookup);
+  window.clearTimeout(trackExpiry);
   recognition?.abort();
   recognition = undefined;
 }
@@ -93,7 +104,7 @@ function render(songTitle = '', songArtist = '') {
   if (recognition) return;
   const station = stations[radioSelect.selectedIndex];
   const cached = getRecognition(station, recognitionInterval);
-  if (cached) display(cached.song.title, cached.song.artist, 'shazam');
+  if (cached) showRecognition(cached.song);
   else display();
   const controller = new AbortController();
   recognition = controller;
@@ -102,16 +113,14 @@ function render(songTitle = '', songArtist = '') {
     const started = performance.now();
     let song: RadioTrack | null = null;
     let retryAfter = 0;
-    let pending = false;
     try {
       const response = await fetch('/api/identify?station=' + encodeURIComponent(station.id), {
         method: 'POST', headers: { 'X-Coji-Action': 'identify' },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
       });
-      pending = response.status === 202;
       retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       if (response.status === 429 && !retryAfter) retryAfter = 30_000;
-      if (response.ok && !pending) {
+      if (response.ok && response.status !== 202) {
         const data = await response.json();
         song = track(station, data?.artist, data?.title);
       }
@@ -121,10 +130,9 @@ function render(songTitle = '', songArtist = '') {
     if (controller.signal.aborted) return;
     // Count sample time towards the interval. A shared lookup may already be partway through it.
     const delay = Math.max(1000, retryAfter || recognitionInterval - (performance.now() - started));
-    if (!pending) {
+    if (song) {
       saveRecognition(station.id, song, delay);
-      if (song) display(song.title, song.artist, 'shazam');
-      else display();
+      showRecognition(song);
     }
     nextLookup = window.setTimeout(lookup, delay);
   }
