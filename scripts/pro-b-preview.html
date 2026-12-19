@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ro">
+<meta charset="utf-8">
+<title>Pro-B · Test SSE în Preview</title>
+<style>body{font:16px system-ui;margin:5vh 6vw;background:#142332;color:white}button{padding:10px 18px;font:inherit}pre{line-height:1.55;white-space:pre-wrap}h2{font-weight:500;color:#77dfc4}</style>
+<h1>Pro-B · Test SSE în Preview</h1>
+<p>Conexiuni independente pe ruta playerului. Oprire automată după 45 de secunde.</p>
+<button id="start">Pornește 8 conexiuni</button>
+<button id="single">Verifică o conexiune</button>
+<button id="stop" disabled>Oprește</button>
+<h2 id="state">Pregătit</h2>
+<pre id="report"></pre>
+<script>
+const start = document.querySelector('#start'), single = document.querySelector('#single');
+const stop = document.querySelector('#stop'), report = document.querySelector('#report');
+const state = document.querySelector('#state');
+let clients = [], timer, started, peak, failures;
+const elapsed = () => ((Date.now() - started)/1000).toFixed(2) + 's';
+function render(done) {
+  const count = clients.filter(c => c.stream.readyState === EventSource.OPEN).length;
+  peak = Math.max(peak, count);
+  state.textContent = (done ? 'Oprit' : 'Activ') + ' · ' + count + ' deschise · maxim ' + peak + ' · erori ' + failures;
+  report.textContent = new Date(started).toISOString() + ' · ' + elapsed() + '\n' +
+    clients.map((c,i) => (i+1) + '. ' + c.events.join(' | ')).join('\n');
+}
+function finish() {
+  clearTimeout(timer);
+  for (const c of clients) c.stream.close();
+  render(true);
+  stop.disabled = true;
+  start.disabled = single.disabled = false;
+}
+function run(size) {
+  if (!stop.disabled) return;
+  stop.disabled = false;
+  start.disabled = single.disabled = true;
+  started = Date.now();
+  peak = failures = 0;
+  clients = Array.from({length:size}, () => {
+    const stream = new EventSource('/api/now-playing?station=radio-pro-b-romania');
+    const events = [];
+    stream.onopen = () => { events.push(elapsed() + ' conectat'); render(false); };
+    stream.onerror = () => { failures++; events.push(elapsed() + ' eroare'); render(false); };
+    stream.onmessage = event => {
+      const song = JSON.parse(event.data);
+      events.push(elapsed() + ' ' + (song ? song.artist + ' – ' + song.title + ' (' + song.source + ')' : 'fără titlu'));
+      render(false);
+    };
+    return {stream, events};
+  });
+  render(false);
+  timer = setTimeout(finish, size === 8 ? 45000 : 16000);
+}
+start.onclick = () => run(8);
+single.onclick = () => run(1);
+stop.onclick = finish;
+window.onpagehide = finish;
+</script>
+</html>
