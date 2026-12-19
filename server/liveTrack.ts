@@ -7,6 +7,9 @@ import { readRecognition } from './recognitionCache.js';
 const instance = randomUUID().slice(0, 8);
 
 const interval = 15_000;
+// Retry-After from Python rounds up to whole seconds. A follower should
+// check just after the worker that initiated the previous capture.
+const followerDelay = 1200;
 type LiveTrack = RadioTrack & { source?: 'shazam'; validForMs?: number };
 type Listener = (song: LiveTrack | null) => void;
 type Identify = (station: Station, signal: AbortSignal) => Promise<Response>;
@@ -35,6 +38,9 @@ export function recognizer(host?: string, cookies?: string): Identify {
 }
 
 class LiveChannel {
+  // Spread simultaneous starts and failover between processes, once per
+  // station channel. The worker making captures keeps its normal cadence.
+  private stagger = process.env.VERCEL ? Math.floor(Math.random() * 800) : 0;
   private listeners = new Map<Listener, Identify>();
   private stopRadio: () => void;
   private recognition?: AbortController;
@@ -78,7 +84,7 @@ class LiveChannel {
   private startRecognition() {
     if (this.recognition) return;
     this.recognition = new AbortController();
-    this.schedule(this.recognition.signal, 5000);
+    this.schedule(this.recognition.signal, 5000 + this.stagger);
   }
 
   private stopRecognition() {
@@ -99,9 +105,7 @@ class LiveChannel {
     if (cached) {
       this.log(`cache=hit status=${cached.status} match=${!!cached.song}`);
       if (cached.song) this.publish(cached.song, cached.delay);
-      // Let the worker doing the capture renew the record before followers
-      // check again. Never extend the song's cache lifetime by this offset.
-      const offset = cached.status === 202 ? 0 : 1200;
+      const offset = cached.status === 202 ? 0 : followerDelay + this.stagger;
       if (!signal.aborted) this.schedule(signal, cached.delay + offset);
       return;
     }
@@ -112,10 +116,13 @@ class LiveChannel {
     const started = Date.now();
     let song: RadioTrack | null = null;
     let retryAfter = 0;
+    let offset = 0;
     try {
       const response = await identify(this.station, signal);
       const cache = response.headers.get('X-Recognition-Cache') || 'unknown';
       this.log(`python=${cache} status=${response.status}`);
+      // A cold-start race can also produce a follower inside Python.
+      if (cache === 'hit' && response.status !== 202) offset = followerDelay + this.stagger;
       retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       if (response.status === 429 && !retryAfter) retryAfter = 30_000;
       if (response.status === 200) {
@@ -131,7 +138,7 @@ class LiveChannel {
     const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
     // Reconfirmations renew the display timeout even for identical text.
     if (song) this.publish(song, Math.min(interval, delay));
-    if (!signal.aborted) this.schedule(signal, delay);
+    if (!signal.aborted) this.schedule(signal, delay + offset);
   }
 
   add(listener: Listener, identify: Identify) {

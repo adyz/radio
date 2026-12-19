@@ -84,7 +84,10 @@ inclusiv între două schimbări de piesă.
 ### Identificare automată cu Shazam
 
 După **5 secunde fără artist și titlu** pe SSE, [serverul Node](server/liveTrack.ts)
-apelează funcția Python prin `POST /api/identify?station=…`. Browserul
+verifică întâi cache-ul regional. La prima verificare, fiecare instanță așteaptă
+în plus până la 0,8 secunde pentru a reduce cererile simultane pe un cache gol.
+Dacă e nevoie de identificare, serverul apelează funcția Python prin
+`POST /api/identify?station=…`. Browserul
 trimite doar ID-ul postului la abonare și primește piesa prin SSE, inclusiv
 în fundal. Nu încarcă audio și nu apelează periodic API-ul.
 
@@ -128,8 +131,8 @@ păstrează fragmentele audio.
   Dacă înregistrarea lipsește, a expirat sau nu poate fi citită, apelează Python.
 - Fereastra de 15 secunde începe la pornirea capturii. Dacă durează mai mult,
   rezultatul rămâne disponibil cel puțin o secundă. Instanțele care au
-  reutilizat rezultatul așteaptă încă 1,2 secunde după expirare înainte de
-  următoarea citire, pentru ca prima instanță să poată începe noua captură.
+  reutilizat rezultatul așteaptă între 1,2 și 2 secunde după expirare înainte
+  de următoarea citire, pentru ca prima instanță să poată începe noua captură.
   Acest interval nu prelungește valabilitatea piesei.
 - O captură în curs are un marcaj `202` timp de cel mult 26 de secunde.
   Node recitește cache-ul după cel mult 4 secunde. În același proces Python,
@@ -139,9 +142,10 @@ păstrează fragmentele audio.
   timpul rămas până la următoarea verificare. La răspunsuri `429` consecutive,
   postul intră în pauză 30, apoi 60 și cel mult 120 de secunde. ShazamIO
   face o singură încercare pentru fiecare captură.
-- Fiecare filă care folosește SSE are propria conexiune. Apelurile Node
-  către Python consumă invocări Vercel inclusiv când Python găsește o
-  potrivire în cache. Pe Hobby, citirile și scrierile au cote lunare.
+- Fiecare filă care folosește SSE are propria conexiune. O citire din cache
+  în Node consumă din cota de citiri. Apelurile către Python consumă invocări
+  Vercel inclusiv când Python găsește o potrivire în cache. Pe Hobby, citirile
+  și scrierile au cote lunare.
   Dacă lipsește cache-ul regional, rezultatul se reutilizează local în
   fiecare proces. ShazamIO este un client neoficial, fără cheie API.
   Accesul poate fi limitat sau întrerupt. Vezi

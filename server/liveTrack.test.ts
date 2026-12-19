@@ -29,6 +29,7 @@ beforeEach(() => {
   radio.stop.mockClear();
   cache.get.mockReset().mockResolvedValue(null);
   vi.stubEnv('VERCEL', '');
+  vi.spyOn(Math, 'random').mockReturnValue(0);
 });
 
 afterEach(() => {
@@ -227,4 +228,26 @@ it('ignores a late cache read when radio data returns or the last listener leave
   await advance(30_000);
   expect(identify).not.toHaveBeenCalled();
   expect(cache.get).toHaveBeenCalledTimes(2);
+});
+
+it('staggers a cold start and lets the capture owner renew after a Python cache hit', async () => {
+  vi.stubEnv('VERCEL', '1');
+  vi.mocked(Math.random).mockReturnValue(0.5);
+  const listener = vi.fn();
+  const identify = vi.fn(async () => Response.json(song, {
+    headers: { 'Retry-After': '8', 'X-Recognition-Cache': 'hit' },
+  }));
+  const stop = subscribeLive(station, listener, identify);
+  await advance(5399);
+  expect(cache.get).not.toHaveBeenCalled();
+  await advance(1);
+  expect(identify).toHaveBeenCalledOnce();
+  expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 8000 });
+  await advance(9599);
+  expect(cache.get).toHaveBeenCalledOnce();
+  cache.get.mockResolvedValueOnce({ status: '202 Accepted', until: Date.now() / 1000 + 26 });
+  await advance(1);
+  expect(cache.get).toHaveBeenCalledTimes(2);
+  expect(identify).toHaveBeenCalledOnce();
+  stop();
 });
