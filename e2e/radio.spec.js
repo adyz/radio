@@ -568,6 +568,22 @@ test.describe('Radio Player E2E', () => {
     expect(await page.evaluate(() => window.sources.length)).toBe(1);
   });
 
+  test('clears Pro-B on an explicit Shazam miss but not on empty station metadata', async ({ page }) => {
+    const c = await startProB(page);
+    await send(page, match);
+    await send(page, null);
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
+    await send(page, { source: 'shazam', matched: false });
+    await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
+    await expect(page).toHaveTitle('Radio Pro-B România');
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Coji Radio Player');
+    expect(await page.evaluate(() => sessionStorage.getItem('recognition:radio-pro-b-romania'))).toBeNull();
+    await expect(c.pauseButton).toBeVisible();
+    await send(page, { ...match, title: 'Următoarea' });
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Următoarea');
+    expect(await page.evaluate(() => window.sources.length)).toBe(1);
+  });
+
   test('prefers radio metadata even for the same song and clears Shazam expiry', async ({ page }) => {
     await startProB(page);
     await send(page, match);

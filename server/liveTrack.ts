@@ -10,7 +10,8 @@ const interval = 15_000;
 // Retry-After from Python rounds up to whole seconds. A follower should
 // check just after the worker that initiated the previous capture.
 const followerDelay = 1200;
-type LiveTrack = RadioTrack & { source?: 'shazam'; validForMs?: number };
+type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number })
+  | { source: 'shazam'; matched: false };
 type Listener = (song: LiveTrack | null) => void;
 type Identify = (station: Station, signal: AbortSignal) => Promise<Response>;
 
@@ -68,6 +69,23 @@ class LiveChannel {
     console.info(`radio instance=${instance} station=${this.station.id} listeners=${this.listeners.size} ${event}`);
   }
 
+  private logRecognition(origin: string, status: number, song?: RadioTrack | null) {
+    // A successful HTTP response can still be an unmatched sample. Only log
+    // validated public track fields, never the upstream payload or audio.
+    const match = status === 200 ? ` match=${!!song}` : '';
+    const detail = song && this.station.id === 'radio-pro-b-romania'
+      ? ` track=${JSON.stringify(song)}` : '';
+    this.log(`${origin} status=${status}${match}${detail}`);
+  }
+
+  private publishRecognition(song: RadioTrack | null | undefined, validForMs: number) {
+    // A completed Pro-B sample without a match supersedes the last title.
+    // A pending sample, transport error or cooldown says nothing about it.
+    if (song || (song === null && this.station.id === 'radio-pro-b-romania')) {
+      this.publish(song, validForMs);
+    }
+  }
+
   private publish(song: RadioTrack | null, validForMs = 0) {
     this.latest = song;
     this.freshUntil = validForMs ? Date.now() + validForMs : 0;
@@ -76,9 +94,11 @@ class LiveChannel {
 
   private replay(listener: Listener) {
     if (this.latest === undefined) return;
-    if (!this.latest || !this.freshUntil) return listener(this.latest);
+    if (!this.freshUntil) return listener(this.latest);
     const validForMs = this.freshUntil - Date.now();
-    if (validForMs > 0) listener({ ...this.latest, source: 'shazam', validForMs });
+    if (validForMs <= 0) return;
+    if (this.latest) listener({ ...this.latest, source: 'shazam', validForMs });
+    else listener({ source: 'shazam', matched: false });
   }
 
   private startRecognition() {
@@ -103,8 +123,8 @@ class LiveChannel {
     });
     if (signal.aborted) return;
     if (cached) {
-      this.log(`cache=hit status=${cached.status} match=${!!cached.song}`);
-      if (cached.song) this.publish(cached.song, cached.delay);
+      this.logRecognition('cache=hit', cached.status, cached.song);
+      this.publishRecognition(cached.song, cached.delay);
       const offset = cached.status === 202 ? 0 : followerDelay + this.stagger;
       if (!signal.aborted) this.schedule(signal, cached.delay + offset);
       return;
@@ -114,30 +134,30 @@ class LiveChannel {
     if (!identify) return;
     this.log('python=start');
     const started = Date.now();
-    let song: RadioTrack | null = null;
+    let song: RadioTrack | null | undefined;
     let retryAfter = 0;
     let offset = 0;
     try {
       const response = await identify(this.station, signal);
       const cache = response.headers.get('X-Recognition-Cache') || 'unknown';
-      this.log(`python=${cache} status=${response.status}`);
       // A cold-start race can also produce a follower inside Python.
       if (cache === 'hit' && response.status !== 202) offset = followerDelay + this.stagger;
       retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       if (response.status === 429 && !retryAfter) retryAfter = 30_000;
       if (response.status === 200) {
         const data = await response.json();
-        song = track(this.station, data?.artist, data?.title);
+        song = data === null ? null : track(this.station, data?.artist, data?.title) ?? undefined;
       } else {
         await response.body?.cancel();
       }
+      if (!signal.aborted) this.logRecognition(`python=${cache}`, response.status, song);
     } catch {
       this.log(signal.aborted ? 'python=cancelled' : 'python=error');
     }
     if (signal.aborted) return;
     const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
     // Reconfirmations renew the display timeout even for identical text.
-    if (song) this.publish(song, Math.min(interval, delay));
+    this.publishRecognition(song, Math.min(interval, delay));
     if (!signal.aborted) this.schedule(signal, delay + offset);
   }
 

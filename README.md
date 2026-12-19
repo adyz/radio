@@ -105,12 +105,16 @@ trimite doar ID-ul postului la abonare și primește piesa prin SSE, inclusiv
   fereastră, serverul trimite piesa imediat unui nou ascultător pe aceeași
   instanță. La **reîncărcare și redare** în aceeași filă, playerul o poate
   restaura imediat din `sessionStorage`, fără să prelungească valabilitatea.
-- În timpul redării, o captură nerecunoscută, o eroare sau o limitare
-  temporară (`429`) păstrează ultima piesă în player, în titlul filei și
-  în comenzile media. O piesă nouă o înlocuiește imediat. Fiecare potrivire
-  Shazam, inclusiv reconfirmarea aceleiași piese, permite afișarea timp de
-  cel mult **90 de secunde**. Apoi titlul dispare, iar verificările continuă.
-  Această limită de afișare nu prelungește cache-ul comun sau pe cel din filă.
+- Pe **Pro-B**, când Shazam termină analiza unui fragment fără să găsească
+  piesa (HTTP 200 cu `null`), serverul trimite `{"source":"shazam","matched":false}`.
+  Playerul retrage imediat titlul anterior din interfață, din filă, din comenzile
+  media și din cache-ul filei. Același lucru se întâmplă dacă rezultatul gol
+  provine din cache-ul regional. O piesă nouă apare la prima potrivire.
+- O captură în curs (`202`), o eroare temporară sau o limitare (`429`) păstrează
+  ultima piesă cel mult **90 de secunde** de la ultima confirmare. Pe celelalte
+  posturi, aceeași regulă se aplică și unei capturi nerecunoscute. Un `null`
+  primit la reconectarea SSE sau din metadatele postului nu anulează o
+  identificare Shazam. Limita de afișare nu prelungește cache-ul.
 
 [Funcția Python](api/identify.py) acceptă doar ID-uri din [catalog](src/stations.json).
 Citește aproximativ 12 secunde de MP3 sau AAC direct de la post și păstrează
@@ -164,6 +168,12 @@ Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
 | `python=start` | Node a inițiat o cerere de identificare. |
 | `python=hit` sau `python=miss` | Python a reutilizat o înregistrare sau a inițiat o captură. |
 | `shazam=start` | Python a obținut fragmentul audio și a pornit recunoașterea. |
+
+La un răspuns `status=200`, câmpul `match` arată dacă există o piesă validă.
+Pentru Pro-B, `match=true` include în `track` artistul și titlul transmise prin
+SSE. Un `match=false` nu reînnoiește termenul de afișare de 90 de secunde.
+Compară ora și titlul cu `python=miss` pentru o captură nouă și cu `python=hit`
+sau `cache=hit` pentru un rezultat reutilizat. Jurnalul nu păstrează audio.
 
 Pentru numărul de conexiuni simultane, însumează ultima valoare `listeners`
 pe fiecare instanță la același moment. Pentru a compara invocările Python

@@ -5,6 +5,7 @@ import { recognizer, subscribeLive } from './liveTrack';
 const station = stations.find(item => item.id === 'radio-pro-b-romania')!;
 const song = { artist: 'Artist', title: 'Piesa' };
 const recognized = { ...song, source: 'shazam' };
+const noMatch = { source: 'shazam', matched: false };
 const cache = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('@vercel/functions', () => ({
   getCache(options: { namespace: string }) {
@@ -104,7 +105,7 @@ it('prioritizes radio data, aborts an in-flight lookup and ignores its late resp
   expect(identify.mock.calls[1][1].aborted).toBe(true);
 });
 
-it('honours pending and cooldown responses without clearing a match or overlapping captures', async () => {
+it('clears only on a completed Pro-B miss and honours pending and cooldown responses', async () => {
   const listener = vi.fn();
   const identify = vi.fn()
     .mockResolvedValueOnce(match())
@@ -120,7 +121,8 @@ it('honours pending and cooldown responses without clearing a match or overlappi
   for (const [index, delay] of [8, 4, 15, 15, 60, 15].entries()) {
     await advance(delay * 1000 - 1);
     expect(identify).toHaveBeenCalledTimes(index + 1);
-    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(index < 2 ? 1 : 2);
+    if (index >= 2) expect(listener).toHaveBeenLastCalledWith(noMatch);
     await advance(1);
   }
   expect(listener).toHaveBeenLastCalledWith({ ...recognized, title: 'Nouă', validForMs: 15_000 });
@@ -174,7 +176,7 @@ it('shares a pending Python capture and its result across eight listeners withou
   expect(records.filter(line => line.includes('sse=leave'))).toHaveLength(8);
   expect(records.at(-1)).toMatch(/listeners=0 sse=leave/);
   expect(new Set(records.map(line => line.split(' ')[1])).size).toBe(1);
-  expect(records).toContainEqual(expect.stringContaining('listeners=8 cache=hit status=200 match=true'));
+  expect(records).toContainEqual(expect.stringContaining('listeners=8 cache=hit status=200 match=true track=' + JSON.stringify(song)));
   expect(records).toContainEqual(expect.stringContaining('listeners=8 python=start'));
 });
 
@@ -182,7 +184,7 @@ it.each([
   ['429 Too Many Requests', 60],
   ['502 Bad Gateway', 15],
   ['200 OK', 8],
-])('waits out a shared %s without polling Python or clearing the last match', async (status, seconds) => {
+])('waits out a shared %s without polling Python and distinguishes unmatched samples from errors', async (status, seconds) => {
   vi.stubEnv('VERCEL', '1');
   const listener = vi.fn();
   const identify = vi.fn(async () => match());
@@ -192,7 +194,8 @@ it.each([
   await advance(13_000 + seconds * 1000);
   expect(cache.get).toHaveBeenCalledTimes(2);
   expect(identify).toHaveBeenCalledOnce();
-  expect(listener).toHaveBeenCalledOnce();
+  if (status === '200 OK') expect(listener).toHaveBeenLastCalledWith(noMatch);
+  else expect(listener).toHaveBeenCalledOnce();
   await advance(1200);
   expect(identify).toHaveBeenCalledTimes(2);
   stop();
@@ -249,5 +252,56 @@ it('staggers a cold start and lets the capture owner renew after a Python cache 
   await advance(1);
   expect(cache.get).toHaveBeenCalledTimes(2);
   expect(identify).toHaveBeenCalledOnce();
+  stop();
+});
+
+it('distinguishes Pro-B matches from empty samples and cooldowns in existing logs', async () => {
+  vi.stubEnv('VERCEL', '1');
+  const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const headers = { 'X-Recognition-Cache': 'miss' };
+  const identify = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ...song, privateField: 'do-not-log' }, { headers }))
+    .mockResolvedValueOnce(Response.json(null, { headers }))
+    .mockResolvedValueOnce(new Response(null, { status: 429, headers }));
+  const listener = vi.fn();
+  const stop = subscribeLive(station, listener, identify);
+  await advance(35_000);
+  stop();
+  const lines = log.mock.calls.map(([line]) => line);
+  expect(lines).toContainEqual(expect.stringContaining('python=miss status=200 match=true track={"artist":"Artist","title":"Piesa"}'));
+  expect(lines).toContainEqual(expect.stringMatching(/python=miss status=200 match=false$/));
+  expect(lines).toContainEqual(expect.stringMatching(/python=miss status=429$/));
+  expect(lines.join(' ')).not.toContain('do-not-log');
+  expect(listener).toHaveBeenCalledTimes(2);
+  expect(listener).toHaveBeenLastCalledWith(noMatch);
+});
+
+it('replays a completed Pro-B miss only until it expires, and publishes the very next match', async () => {
+  const identify = vi.fn()
+    .mockResolvedValueOnce(match())
+    .mockResolvedValueOnce(Response.json(null, { headers: { 'Retry-After': '4' } }))
+    .mockResolvedValueOnce(Response.json({ ...song, title: 'Nouă' }));
+  const first = vi.fn(), late = vi.fn();
+  const a = subscribeLive(station, first, identify);
+  await advance(13_000);
+  expect(first).toHaveBeenLastCalledWith(noMatch);
+  const b = subscribeLive(station, late, identify);
+  expect(late).toHaveBeenCalledExactlyOnceWith(noMatch);
+  await advance(4000);
+  for (const listener of [first, late]) {
+    expect(listener).toHaveBeenLastCalledWith({ ...recognized, title: 'Nouă', validForMs: 15_000 });
+  }
+  a();
+  b();
+});
+
+it('does not change how other stations handle missed samples', async () => {
+  const other = stations.find(item => item.id === 'europa-fm')!;
+  const identify = vi.fn().mockResolvedValueOnce(match()).mockResolvedValueOnce(Response.json(null));
+  const listener = vi.fn();
+  const stop = subscribeLive(other, listener, identify);
+  await advance(13_000);
+  expect(identify).toHaveBeenCalledTimes(2);
+  expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 8000 });
   stop();
 });

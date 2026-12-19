@@ -126,6 +126,13 @@ function listen(id: string) {
     } catch {
       return;
     }
+    // A bare null is only the broadcaster's empty metadata (also on SSE
+    // reconnect). Only an explicit Shazam miss invalidates a recognition.
+    if (data?.source === 'shazam' && data.matched === false) {
+      clearExpiry();
+      saveRecognition(id, null);
+      return display();
+    }
     const song = track(station, data?.artist, data?.title);
     if (song && data.source === 'shazam') {
       const ttl = Number(data.validForMs);
