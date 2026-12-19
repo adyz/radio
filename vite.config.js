@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
@@ -67,12 +66,6 @@ export default defineConfig({
     pure: ['console.log', 'console.info', 'console.debug'],
   },
   plugins: [
-    process.env.VERCEL_ENV === 'preview' && {
-      name: 'temporary-pro-b-preview',
-      generateBundle() {
-        this.emitFile({ type: 'asset', fileName: 'pro-b-preview.html', source: readFileSync('scripts/pro-b-preview.html') });
-      },
-    },
     tailwindcss(),
     inlineCssPlugin(),
     {
