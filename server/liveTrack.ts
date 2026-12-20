@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { track, type RadioTrack, type Station } from '../src/js/radioTrack.js';
 import { subscribe } from './nowPlaying.js';
-import { readRecognition } from './recognitionCache.js';
+import { readRecognition, shazamOnly } from './recognitionCache.js';
 
 // Identifies this in-memory channel registry across concurrent SSE requests.
 const instance = randomUUID().slice(0, 8);
@@ -43,13 +43,17 @@ class LiveChannel {
   // station channel. The worker making captures keeps its normal cadence.
   private stagger = process.env.VERCEL ? Math.floor(Math.random() * 800) : 0;
   private listeners = new Map<Listener, Identify>();
-  private stopRadio: () => void;
+  private stopRadio?: () => void;
   private recognition?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
   private latest?: RadioTrack | null;
   private freshUntil = 0;
 
   constructor(private station: Station) {
+    if (shazamOnly) {
+      this.startRecognition();
+      return;
+    }
     this.stopRadio = subscribe(station, song => {
       if (song) {
         this.stopRecognition();
@@ -73,7 +77,7 @@ class LiveChannel {
     // A successful HTTP response can still be an unmatched sample. Only log
     // validated public track fields, never the upstream payload or audio.
     const match = status === 200 ? ` match=${!!song}` : '';
-    const detail = song && this.station.id === 'radio-pro-b-romania'
+    const detail = song && (shazamOnly || this.station.id === 'radio-pro-b-romania')
       ? ` track=${JSON.stringify(song)}` : '';
     this.log(`${origin} status=${status}${match}${detail}`);
   }
@@ -170,7 +174,7 @@ class LiveChannel {
       this.log('sse=leave');
       if (this.listeners.size) return;
       this.stopRecognition();
-      this.stopRadio();
+      this.stopRadio?.();
       channels.delete(this.station.id);
     };
   }

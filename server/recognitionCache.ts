@@ -3,7 +3,8 @@ import { track, type Station } from '../src/js/radioTrack.js';
 
 // api/identify.py owns the records. Both Vercel SDKs use the same namespace
 // and station key. Reading here avoids a Python invocation even on a 202.
-const cache = getCache({ namespace: 'recognition-v1' });
+export const shazamOnly = process.env.VERCEL_ENV === 'preview';
+const cache = getCache({ namespace: shazamOnly ? 'shazam-test-v1' : 'recognition-v1' });
 
 export async function readRecognition(station: Station) {
   if (!process.env.VERCEL) return;

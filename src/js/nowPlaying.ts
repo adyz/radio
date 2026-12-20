@@ -22,7 +22,7 @@ let streamSong: RadioTrack | null = null;
 let retryStation: string | undefined;
 
 // Only these stations allow both the ICY preflight and the interval header.
-const direct = new Set(['kiss-fm', 'magic-fm', 'rock-fm']);
+const direct = new Set<string>(import.meta.env.VITE_SHAZAM_ONLY ? [] : ['kiss-fm', 'magic-fm', 'rock-fm']);
 
 export function prepareStream(url: string) {
   channel?.close();

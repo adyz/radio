@@ -39,6 +39,9 @@ function inlineCssPlugin() {
 
 export default defineConfig({
   root: 'src',
+  define: {
+    'import.meta.env.VITE_SHAZAM_ONLY': JSON.stringify(process.env.VERCEL_ENV === 'preview'),
+  },
   // Local equivalent of Vercel's Python route, shared with vite preview.
   server: { proxy: { '^/api/identify([?]|$)': 'http://127.0.0.1:8765' } },
   // src/public is copied verbatim to the output root: manifest.json,

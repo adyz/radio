@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import ssl
 import threading
 import time
@@ -25,6 +26,7 @@ streams["fip-radio-france"] = "https://icecast.radiofrance.fr/fip-midfi.mp3?id=o
 # These encoders omit icy-br. Values in kbit/s.
 bitrates = {"national-fm": 32, "digi-fm": 128, "profm": 128, "dance-fm": 128}
 SECONDS = 12  # ShazamIO's default recognition window.
+SHAZAM_ONLY = os.getenv("VERCEL_ENV") == "preview"
 
 
 def complete_aac_frames(audio):
@@ -66,12 +68,15 @@ async def identify(station):
         # The default client retries some errors up to 20 times, including 429.
         async with HTTPClient(ExponentialRetry(attempts=1)) as client:
             print(f"radio station={station} shazam=start", flush=True)
-            # Reject time or frequency shifts over 0.1% before sharing a match.
-            result = await Shazam(http_client=client).recognize(audio, max_skew=0.001)
+            result = await Shazam(http_client=client).recognize(audio, max_skew=None if SHAZAM_ONLY else 0.001)
         if not isinstance(result.get("matches"), list):
             raise ValueError("Unexpected recognition response")
         if not result["matches"]:
             return None
+        if SHAZAM_ONLY:
+            match = result["matches"][0]
+            print(f"radio station={station} unfiltered timeskew={match.get('timeskew')} "
+                  f"frequencyskew={match.get('frequencyskew')}", flush=True)
         track = result["track"]
         artist, title = track.get("subtitle"), track.get("title")
         if not all(isinstance(s, str) and 0 < len(s.strip()) <= 240 for s in (artist, title)):
@@ -82,7 +87,7 @@ async def identify(station):
 # One lock per station on this worker. Other workers in the same Vercel
 # region share the result and a short-lived marker while capture is running.
 locks = {station: threading.Lock() for station in streams}
-cache = get_cache(namespace="recognition-v1")
+cache = get_cache(namespace="shazam-test-v1" if SHAZAM_ONLY else "recognition-v1")
 recent = {}  # One record per station, also used if the regional cache is unavailable.
 INTERVAL = 15
 
