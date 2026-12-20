@@ -14,6 +14,7 @@ const trackSource = el('trackSource');
 const maxCacheMs = 15_000;
 const recognitionDisplayLimit = 90_000;
 let trackExpiry: number | undefined;
+let firstMiss: string | undefined;
 let playingId: string | undefined;
 let events: EventSource | undefined;
 let timer: number | undefined;
@@ -82,11 +83,12 @@ function display(songTitle = '', songArtist = '', source: 'radio' | 'shazam' = '
 function clearExpiry() {
   window.clearTimeout(trackExpiry);
   trackExpiry = undefined;
+  firstMiss = undefined;
 }
 
 function showRecognition(song: RadioTrack) {
   // SSE reconfirmations renew the deadline even if the text hasn't changed.
-  window.clearTimeout(trackExpiry);
+  clearExpiry();
   trackExpiry = window.setTimeout(() => {
     trackExpiry = undefined;
     display();
@@ -129,6 +131,13 @@ function listen(id: string) {
     // A bare null is only the broadcaster's empty metadata (also on SSE
     // reconnect). Only an explicit Shazam miss invalidates a recognition.
     if (data?.source === 'shazam' && data.matched === false) {
+      // Allow one unidentified passage without renewing the 90-second limit.
+      // A replay of the same capture after reconnect isn't a second miss.
+      if (import.meta.env.VITE_SHAZAM_ONLY && trackExpiry !== undefined && data.missId &&
+          (!firstMiss || firstMiss === data.missId)) {
+        firstMiss = data.missId;
+        return;
+      }
       clearExpiry();
       saveRecognition(id, null);
       return display();

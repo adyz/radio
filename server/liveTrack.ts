@@ -11,7 +11,7 @@ const interval = 15_000;
 // check just after the worker that initiated the previous capture.
 const followerDelay = 1200;
 type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number })
-  | { source: 'shazam'; matched: false };
+  | { source: 'shazam'; matched: false; missId?: string };
 type Listener = (song: LiveTrack | null) => void;
 type Identify = (station: Station, signal: AbortSignal) => Promise<Response>;
 
@@ -48,6 +48,7 @@ class LiveChannel {
   private timer?: ReturnType<typeof setTimeout>;
   private latest?: RadioTrack | null;
   private freshUntil = 0;
+  private missId?: string;
 
   constructor(private station: Station) {
     if (shazamOnly) {
@@ -82,10 +83,10 @@ class LiveChannel {
     this.log(`${origin} status=${status}${match}${detail}`);
   }
 
-  private publishRecognition(song: RadioTrack | null | undefined, validForMs: number) {
-    // A completed Pro-B sample without a match supersedes the last title.
-    // A pending sample, transport error or cooldown says nothing about it.
-    if (song || (song === null && this.station.id === 'radio-pro-b-romania')) {
+  private publishRecognition(song: RadioTrack | null | undefined, validForMs: number, missId?: string) {
+    // A pending sample, transport error or cooldown isn't a completed miss.
+    if (song || (song === null && (shazamOnly || this.station.id === 'radio-pro-b-romania'))) {
+      this.missId = missId;
       this.publish(song, validForMs);
     }
   }
@@ -102,7 +103,7 @@ class LiveChannel {
     const validForMs = this.freshUntil - Date.now();
     if (validForMs <= 0) return;
     if (this.latest) listener({ ...this.latest, source: 'shazam', validForMs });
-    else listener({ source: 'shazam', matched: false });
+    else listener({ source: 'shazam', matched: false, missId: this.missId });
   }
 
   private startRecognition() {
@@ -128,7 +129,7 @@ class LiveChannel {
     if (signal.aborted) return;
     if (cached) {
       this.logRecognition('cache=hit', cached.status, cached.song);
-      this.publishRecognition(cached.song, cached.delay);
+      this.publishRecognition(cached.song, cached.delay, cached.missId);
       const offset = cached.status === 202 ? 0 : followerDelay + this.stagger;
       if (!signal.aborted) this.schedule(signal, cached.delay + offset);
       return;
@@ -139,6 +140,7 @@ class LiveChannel {
     this.log('python=start');
     const started = Date.now();
     let song: RadioTrack | null | undefined;
+    let missId: string | undefined;
     let retryAfter = 0;
     let offset = 0;
     try {
@@ -149,6 +151,7 @@ class LiveChannel {
       retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       if (response.status === 429 && !retryAfter) retryAfter = 30_000;
       if (response.status === 200) {
+        missId = response.headers.get('X-Recognition-Miss') ?? undefined;
         const data = await response.json();
         song = data === null ? null : track(this.station, data?.artist, data?.title) ?? undefined;
       } else {
@@ -161,7 +164,7 @@ class LiveChannel {
     if (signal.aborted) return;
     const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
     // Reconfirmations renew the display timeout even for identical text.
-    this.publishRecognition(song, Math.min(interval, delay));
+    this.publishRecognition(song, Math.min(interval, delay), missId);
     if (!signal.aborted) this.schedule(signal, delay + offset);
   }
 
