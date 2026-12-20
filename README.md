@@ -105,12 +105,14 @@ trimite doar ID-ul postului la abonare și primește piesa prin SSE, inclusiv
   fereastră, serverul trimite piesa imediat unui nou ascultător pe aceeași
   instanță. La **reîncărcare și redare** în aceeași filă, playerul o poate
   restaura imediat din `sessionStorage`, fără să prelungească valabilitatea.
-- Doar pe **Pro-B**, Python aplică filtrul [`max_skew` din ShazamIO](https://pypi.org/project/shazamio/0.9.0/#when-a-match-may-be-wrong)
+- Pentru **toate posturile** care au nevoie de recunoaștere audio, Python aplică
+  [filtrul `max_skew` din ShazamIO](https://pypi.org/project/shazamio/0.9.0/)
   înainte de a scrie în cache. O diferență de tempo sau frecvență mai mare
   de **0,1%** față de înregistrarea de referință contează ca o captură fără
   potrivire. Filtrul reduce identificările greșite, dar poate respinge și
-  o piesă redată la altă viteză sau tonalitate. Piesele acceptate apar de
-  la prima identificare, fără o a doua cerere.
+  o piesă redată la altă viteză sau tonalitate. Verificarea se face o singură
+  dată pe răspunsul Shazam, fără cereri suplimentare. Datele furnizate direct
+  de posturi și citirile din cache nu trec prin filtru.
 - Pe **Pro-B**, când Shazam termină analiza unui fragment fără să găsească
   piesa (HTTP 200 cu `null`), serverul trimite `{"source":"shazam","matched":false}`.
   Playerul retrage imediat titlul anterior din interfață, din filă, din comenzile
@@ -177,7 +179,7 @@ Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
 
 La un răspuns `status=200`, câmpul `match` arată dacă există o piesă validă.
 Pentru Pro-B, `match=true` include în `track` artistul și titlul transmise prin
-SSE. Un `match=false` include și rezultatele respinse de filtrul de pe Pro-B.
+SSE. Pentru orice post, `match=false` include și rezultatele respinse de filtru.
 Compară ora și titlul cu `python=miss` pentru o captură nouă și cu `python=hit`
 sau `cache=hit` pentru un rezultat reutilizat. Jurnalul nu păstrează audio.
 

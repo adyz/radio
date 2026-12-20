@@ -83,7 +83,7 @@ class Identify(unittest.TestCase):
                 self.assertEqual(request()[0], 200)
             self.assertEqual(recognize.await_count, 2)
 
-    def test_only_pro_b_filters_skewed_matches_before_caching(self):
+    def test_filters_skewed_matches_before_caching_across_stations(self):
         song = {"artist": "Artist", "title": "Title"}
         # Exercise the installed ShazamIO filter. Stub fingerprinting and the
         # external response so no live audio or network request is needed.
@@ -94,8 +94,9 @@ class Identify(unittest.TestCase):
             for station, time_skew, frequency_skew, expected in [
                 ("radio-pro-b-romania", 0.00005, -0.00008, song),
                 ("radio-pro-b-romania", 0.01443, 0, None),
-                ("radio-pro-b-romania", 0, -0.00354, None),
-                ("vanilla-radio-deep", 0.01443, -0.00354, song),
+                ("vanilla-radio-deep", 0, -0.00354, None),
+                ("urban-fm", 0.001, -0.001, song),
+                ("kiss-fm", -0.00101, 0, None),
             ]:
                 with self.subTest(station=station, time=time_skew, frequency=frequency_skew):
                     self.shared.clear()
