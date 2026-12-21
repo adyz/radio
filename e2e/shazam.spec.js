@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { test as base, expect } from '@playwright/test';
@@ -9,6 +10,8 @@ const test = base.extend({
   interval: 2,
   radio: async ({ interval }, use) => {
     const python = existsSync('.venv/bin/python') ? '.venv/bin/python' : 'python3';
+    const previousSecret = process.env.COJI_IDENTIFY_SECRET;
+    process.env.COJI_IDENTIFY_SECRET = randomBytes(32).toString('hex');
     const child = spawn(python, ['-m', 'e2e.shazam_server', String(interval)], { stdio: ['pipe', 'pipe', 'inherit'] });
     const output = createInterface({ input: child.stdout });
     const captures = [];
@@ -53,6 +56,8 @@ const test = base.extend({
         },
       });
     } finally {
+      if (previousSecret === undefined) delete process.env.COJI_IDENTIFY_SECRET;
+      else process.env.COJI_IDENTIFY_SECRET = previousSecret;
       child.kill();
       try { await app?.close(); } finally { globalThis.fetch = fetch; }
     }

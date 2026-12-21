@@ -3,6 +3,9 @@
 import asyncio
 import json
 import logging
+import os
+import re
+import secrets
 import ssl
 import threading
 import time
@@ -126,19 +129,32 @@ def lookup(station):
         return result, "miss"
 
 
+def authorized(environ):
+    # Match the server-only token format in server/liveTrack.ts.
+    secret = os.environ.get("COJI_IDENTIFY_SECRET", "").strip()
+    authorization = environ.get("HTTP_AUTHORIZATION", "")
+    return (re.fullmatch(r"[!-~]{32,}", secret) is not None
+            and authorization.isascii()
+            and secrets.compare_digest(authorization, f"Bearer {secret}"))
+
+
+def requested_station(environ):
+    ids = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True).get("station", [])
+    return ids[0] if len(ids) == 1 and ids[0] in streams else None
+
+
 def app(environ, start_response):
     headers = [("Cache-Control", "no-store"), ("Content-Type", "application/json")]
-    ids = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True).get("station", [])
     song = None
     if environ["REQUEST_METHOD"] != "POST":
         status = "405 Method Not Allowed"
         headers.append(("Allow", "POST"))
-    elif environ.get("HTTP_X_COJI_ACTION") != "identify":
+    elif not authorized(environ):
         status = "403 Forbidden"
-    elif len(ids) != 1 or ids[0] not in streams:
+    elif (station := requested_station(environ)) is None:
         status = "400 Bad Request"
     else:
-        result, source = lookup(ids[0])
+        result, source = lookup(station)
         status, song = result["status"], result.get("song")
         delay = 4 if "owner" in result else max(1, ceil(result["until"] - time.time()))
         headers.extend([("Retry-After", str(delay)), ("X-Recognition-Cache", source)])

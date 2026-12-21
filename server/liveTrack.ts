@@ -17,13 +17,16 @@ type Identify = (station: Station, signal: AbortSignal) => Promise<Response>;
 
 // Only call the project's own Python route. An incoming Host header can
 // select a known deployment alias, never supply a destination.
-export function recognizer(host?: string, cookies?: string): Identify {
+export function recognizer(host?: string, cookies?: string): Identify | undefined {
+  const secret = process.env.COJI_IDENTIFY_SECRET?.trim();
+  if (!secret || !/^[!-~]{32,}$/.test(secret)) return;
+
   const { VERCEL, VERCEL_URL, VERCEL_BRANCH_URL, VERCEL_ENV, VERCEL_PROJECT_PRODUCTION_URL } = process.env;
   const production = VERCEL_ENV === 'production' ? VERCEL_PROJECT_PRODUCTION_URL : undefined;
   const sameHost = host && [VERCEL_URL, VERCEL_BRANCH_URL, production].includes(host);
   const target = sameHost ? host : production || VERCEL_URL;
   const base = VERCEL ? target && 'https://' + target : 'http://127.0.0.1:8765';
-  const headers = new Headers({ 'X-Coji-Action': 'identify' });
+  const headers = new Headers({ Authorization: 'Bearer ' + secret });
   // Protected Vercel previews require the same-origin deployment cookie.
   if (VERCEL && sameHost) {
     const auth = cookies?.split(/;\s*/).find(cookie => cookie.startsWith('_vercel_jwt='));
@@ -180,7 +183,9 @@ class LiveChannel {
 // the underlying broadcaster subscription without starting a lookup.
 const channels = new Map<string, LiveChannel>();
 
-export function subscribeLive(station: Station, listener: Listener, identify: Identify) {
+export function subscribeLive(station: Station, listener: Listener, identify: Identify | undefined) {
+  // Without a server secret, keep the station's metadata but skip recognition entirely.
+  if (!identify) return subscribe(station, listener);
   let channel = channels.get(station.id);
   if (!channel) {
     channel = new LiveChannel(station);

@@ -1,7 +1,13 @@
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import nowPlaying from '../api/now-playing';
+
+const testSecret = 'a'.repeat(64);
+
+beforeEach(() => {
+  vi.stubEnv('COJI_IDENTIFY_SECRET', testSecret);
+});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -97,11 +103,17 @@ it('delivers a single Python match to both SSE responses and stops after the las
   vi.useFakeTimers();
   vi.stubEnv('VERCEL', '');
   const lookups = vi.fn(() => Response.json({ artist: 'A', title: 'B' }, { headers: { 'Retry-After': '8' } }));
-  vi.stubGlobal('fetch', vi.fn(async (url: string) =>
-    url === 'http://127.0.0.1:8765/api/identify?station=europa-fm' ? lookups() : Response.json({ songs: [] })));
-  const a = open(), b = open();
+  const fetch = vi.fn(async (url: string, _options: RequestInit) =>
+    url === 'http://127.0.0.1:8765/api/identify?station=europa-fm' ? lookups() : Response.json({ songs: [] }));
+  vi.stubGlobal('fetch', fetch);
+  const clientHeaders = { accept: 'text/event-stream', authorization: 'Bearer from-browser' };
+  const a = open(clientHeaders), b = open();
   await vi.advanceTimersByTimeAsync(5000);
   expect(lookups).toHaveBeenCalledOnce();
+  // Only Python gets the server token. Neither the station nor the browser should see it.
+  expect(fetch.mock.calls.map(([, options]) => new Headers(options.headers).get('Authorization')))
+    .toEqual([null, 'Bearer ' + testSecret]);
+  expect(JSON.stringify(a.response.write.mock.calls)).not.toContain(testSecret);
   const event = 'data: {"artist":"A","title":"B","source":"shazam","validForMs":8000}\n\n';
   expect(a.response.write).toHaveBeenCalledWith(event);
   expect(b.response.write).toHaveBeenCalledWith(event);

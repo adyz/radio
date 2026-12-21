@@ -1,15 +1,23 @@
 import asyncio
 import json
+import os
+import secrets
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from api import identify as api
 
+TEST_SECRET = secrets.token_hex(32)
 
-def request(method="POST", action="identify", query="station=radio-pro-b-romania", headers=None):
+
+def request(method="POST", query="station=radio-pro-b-romania", headers=None,
+            authorization=f"Bearer {TEST_SECRET}", **extra):
     start = Mock()
-    body = api.app({"REQUEST_METHOD": method, "HTTP_X_COJI_ACTION": action, "QUERY_STRING": query}, start)
+    environ = {"REQUEST_METHOD": method, "QUERY_STRING": query, **extra}
+    if authorization is not None:
+        environ["HTTP_AUTHORIZATION"] = authorization
+    body = api.app(environ, start)
     if headers is not None:
         headers.update(start.call_args.args[1])
     return int(start.call_args.args[0][:3]), json.loads(body[0])
@@ -17,16 +25,36 @@ def request(method="POST", action="identify", query="station=radio-pro-b-romania
 
 class Identify(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, COJI_IDENTIFY_SECRET=TEST_SECRET))
         api.recent.clear()
         # Isolate tests from the runtime cache even with Vercel credentials present.
         self.shared = {}
         cache = Mock(get=self.shared.get, set=lambda key, value, options: self.shared.update({key: value}))
         self.enterContext(patch.object(api, "cache", cache))
 
-    def test_only_explicit_post_starts_work(self):
+    def test_rejects_unauthorized_requests_before_lookup(self):
+        with patch.object(api, "lookup") as lookup:
+            for value in (None, "", TEST_SECRET, "Bearer " + "x" * 64, "Bearer ș"):
+                with self.subTest(authorization=value):
+                    headers = {}
+                    self.assertEqual(request(authorization=value, headers=headers), (403, None))
+                    self.assertNotIn("X-Recognition-Cache", headers)
+            self.assertEqual(request(authorization=None, HTTP_X_COJI_ACTION="identify"), (403, None))
+            self.assertEqual(request(authorization=None, query="station=unknown"), (403, None))
+            lookup.assert_not_called()
+
+    def test_missing_or_invalid_server_secret_fails_closed(self):
+        with patch.object(api, "lookup") as lookup:
+            del os.environ["COJI_IDENTIFY_SECRET"]
+            self.assertEqual(request(), (403, None))
+            for value in ("", "  ", "short", "a" * 32 + " b"):
+                os.environ["COJI_IDENTIFY_SECRET"] = value
+                self.assertEqual(request(authorization=f"Bearer {value}"), (403, None))
+            lookup.assert_not_called()
+
+    def test_only_valid_station_post_starts_work(self):
         with patch.object(api, "identify") as identify:
             self.assertEqual(request("GET")[0], 405)
-            self.assertEqual(request(action="")[0], 403)
             for query in ("", "station=unknown", "station=https://example.com", "station=kiss-fm&station=profm"):
                 self.assertEqual(request(query=query)[0], 400)
             identify.assert_not_called()

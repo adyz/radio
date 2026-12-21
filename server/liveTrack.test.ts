@@ -131,6 +131,8 @@ it('publishes only completed captures and honours pending and cooldown responses
 });
 
 it('only calls a configured deployment and never forwards cookies to a different host', async () => {
+  const token = 'a'.repeat(64);
+  vi.stubEnv('COJI_IDENTIFY_SECRET', token);
   vi.stubEnv('VERCEL', '1');
   vi.stubEnv('VERCEL_ENV', 'preview');
   vi.stubEnv('VERCEL_URL', 'build.example.com');
@@ -139,16 +141,37 @@ it('only calls a configured deployment and never forwards cookies to a different
   vi.stubGlobal('fetch', fetch);
   const signal = new AbortController().signal;
   const cookies = 'personal=private; _vercel_jwt=test; other=other';
-  await recognizer('untrusted.example', cookies)(station, signal);
+  await recognizer('untrusted.example', cookies)!(station, signal);
   expect(fetch.mock.calls[0][0]).toBe('https://build.example.com/api/identify?station=radio-pro-b-romania');
   expect(fetch.mock.calls[0][1].headers.has('cookie')).toBe(false);
-  await recognizer('branch.example.com', cookies)(station, signal);
+  expect(fetch.mock.calls[0][1].headers.get('Authorization')).toBe('Bearer ' + token);
+  await recognizer('branch.example.com', cookies)!(station, signal);
   const [url, options] = fetch.mock.calls[1];
   expect(url).toBe('https://branch.example.com/api/identify?station=radio-pro-b-romania');
   expect(options.headers.get('cookie')).toBe('_vercel_jwt=test');
-  expect(options.headers.get('X-Coji-Action')).toBe('identify');
+  expect(options.headers.get('Authorization')).toBe('Bearer ' + token);
+  expect(options.headers.has('X-Coji-Action')).toBe(false);
   expect(options).toMatchObject({ method: 'POST', redirect: 'error' });
 });
+
+it.each([undefined, '', '  ', 'short', 'a'.repeat(32) + ' b'])(
+  'keeps radio metadata without starting recognition for invalid secret %s', async secret => {
+    vi.stubEnv('COJI_IDENTIFY_SECRET', secret);
+    vi.stubEnv('VERCEL', '1');
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const listener = vi.fn();
+    const stop = subscribeLive(station, listener, recognizer());
+    radio.send(null);
+    await advance(30_000);
+    radio.send(song);
+    expect(listener).toHaveBeenLastCalledWith(song);
+    expect(cache.get).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    stop();
+    expect(radio.stop).toHaveBeenCalledOnce();
+  },
+);
 
 it('shares a pending Python capture and its result across eight listeners without invoking Python', async () => {
   vi.stubEnv('VERCEL', '1');

@@ -4,6 +4,9 @@ PWA de radio românesc, vanilla JS, fără framework.
 
 Deployed la [coji.ro](https://coji.ro).
 
+Pentru alt furnizor de găzduire, vezi [Mutarea de pe Vercel](docs/hosting.md).
+Ghidul include configurarea secretului, pornirea serviciilor și verificările înainte de schimbarea DNS.
+
 ---
 
 ## Arhitectură
@@ -185,17 +188,48 @@ pe fiecare instanță la același moment. Pentru a compara invocările Python
 cu recunoașterile începute, numără separat `python=start` și `shazam=start`
 în același interval. Logurile aplicației nu conțin date despre ascultători.
 
+#### Secretul pentru identificare pe Vercel
+
+Înainte de primul deploy cu autentificare, în proiectul Vercel, deschide
+**Settings → Environment Variables** și adaugă `COJI_IDENTIFY_SECRET` de tip
+[Secret](https://vercel.com/docs/environment-variables/sensitive-environment-variables)
+pentru **Production**. Generează valoarea cu `openssl rand -hex 32`. Pentru
+**Preview**, generează o valoare separată dacă vrei recunoaștere și acolo.
+Păstrează secretul în afara Git și nu folosi prefixul `VITE_`.
+Fă un nou deploy după orice schimbare a valorii.
+La [mutarea pe alt server](docs/hosting.md), generează un secret nou direct pe acel server.
+
+Node și Python citesc aceeași variabilă în fiecare mediu. Node trimite secretul
+în antetul `Authorization` doar către funcția Python. Python respinge cu
+`403` cererile POST neautorizate înainte să consulte cache-ul sau să capteze
+audio. Dacă variabila lipsește sau are mai puțin de 32 de caractere ASCII
+vizibile fără spații, recunoașterea rămâne oprită. Redarea și metadatele
+transmise de posturi funcționează în continuare.
+
 #### Testare locală
 
 Vercel instalează dependențele din [requirements.txt](requirements.txt).
-Pentru identificări reale în dezvoltare, pornește funcția într-un terminal
-separat de Vite, cu Python 3.12 sau mai nou.
+Pentru testele automate ai nevoie de Python 3.12 sau mai nou. Testele
+folosesc propriile secrete temporare.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m unittest discover -s server
-.venv/bin/python api/identify.py
+```
+
+Pentru identificări reale în dezvoltare pornește ambele procese din același
+terminal, cu un secret temporar generat local. La oprirea Vite se oprește și
+serverul Python.
+
+```sh
+(
+  export COJI_IDENTIFY_SECRET="$(openssl rand -hex 32)"
+  .venv/bin/python api/identify.py &
+  python_pid=$!
+  trap 'kill "$python_pid" 2>/dev/null || true' EXIT
+  npm run dev
+)
 ```
 
 Local, serverul SSE apelează Python direct la `127.0.0.1:8765`. Pe Vercel
