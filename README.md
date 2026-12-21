@@ -33,8 +33,8 @@ index.html               ← UI (butoane, poster, selector)
 
 ## Cine cântă?
 
-Artistul apare deasupra titlului în timpul redării. Pictograma de lângă
-titlu arată sursa piesei. Antena indică datele publicate de post prin ICY
+Artistul apare deasupra titlului în timpul redării. Pictograma centrată
+deasupra artistului arată sursa piesei. Antena indică datele publicate de post prin ICY
 sau prin sursele sale publice. Sigla Shazam indică recunoașterea audio.
 La pauză sau la schimbarea postului, playerul șterge piesa.
 
@@ -50,15 +50,19 @@ La pauză sau când lipsesc datele piesei, al doilea rând revine la
 - **Kiss FM, Magic FM și Rock FM** permit citirea ICY în browser. Când service
   worker-ul controlează pagina, acesta cere metadatele pe conexiunea audio,
   separă blocurile ICY înainte de decodare și trimite titlurile către pagina
-  care a pornit fluxul. Dacă citirea directă e indisponibilă, playerul redă
-  fluxul obișnuit și primește titlurile prin SSE.
+  care a pornit fluxul. Dacă după 750 ms de redare lipsește o piesă validă
+  sau fluxul transmite doar numele postului, playerul deschide SSE. Primul
+  titlu valid din audio închide SSE. Când citirea directă e indisponibilă,
+  playerul folosește fluxul audio obișnuit și primește titlurile prin SSE.
 - **SSE** folosește un singur `EventSource` pentru postul ascultat pe durata
   redării online. Schimbarea filei păstrează conexiunea, iar pauza, oprirea,
   schimbarea postului sau pierderea rețelei o închid. Timpul de ascultare în
   fundal consumă și el din cota Vercel pentru SSE.
   Browserul se abonează la `/api/now-playing?station=…`.
-  La conectare primește starea curentă, apoi doar schimbările de piesă. Un GET
-  obișnuit, fără `Accept: text/event-stream`, returnează un singur JSON sau `null`.
+  Pe același canal primește piesa curentă când e disponibilă, schimbările
+  de titlu și confirmările Shazam. Un GET obișnuit, fără
+  `Accept: text/event-stream`, returnează un singur JSON sau `null`
+  din datele postului și nu pornește recunoașterea.
 - **Serverul** acceptă doar ID-uri din [catalog](src/stations.json). Ascultătorii
   aceluiași post pe aceeași instanță împart o singură conexiune la sursă. Ultima
   deconectare oprește citirea. Pentru posturile fără titluri ICY utile și pentru
@@ -79,27 +83,43 @@ inclusiv între două schimbări de piesă.
 
 ### Identificare automată cu Shazam
 
-La prima ascultare a unui post, după **5 secunde de redare online
-fără artist și titlu**, browserul face un `POST /api/identify?station=…`.
-Cât timp lipsesc datele postului, verificarea se repetă la aproximativ
-**15 secunde**, inclusiv în fundal, în limita temporizatoarelor browserului.
-Durata capturii intră în interval. Fiecare filă așteaptă răspunsul înainte
-de următoarea cerere. Nu există un proces programat care să ruleze fără ascultători.
+După **5 secunde fără artist și titlu** pe SSE, [serverul Node](server/liveTrack.ts)
+verifică întâi cache-ul regional. La prima verificare, fiecare instanță așteaptă
+în plus până la 0,8 secunde pentru a reduce cererile simultane pe un cache gol.
+Dacă e nevoie de identificare, serverul apelează funcția Python prin
+`POST /api/identify?station=…`. Browserul
+trimite doar ID-ul postului la abonare și primește piesa prin SSE, inclusiv
+în fundal. Nu încarcă audio și nu apelează periodic API-ul.
 
-- La **reîncărcare și redare** în aceeași filă, playerul afișează imediat
-  ultima potrivire Shazam pentru acel post dacă mai e valabilă. În
-  `sessionStorage` salvează artistul, titlul și momentul următoarei
-  verificări, calculat din `Retry-After`. Reîncărcarea nu prelungește
-  intervalul. Dacă rezultatul a expirat, se aplică așteptarea de 5 secunde.
-- Datele postului au prioritate. Când apar, playerul șterge potrivirea salvată,
-  oprește identificarea și schimbă pictograma, chiar dacă piesa e aceeași.
-  Mesajele ICY sau SSE fără titlu
-  nu șterg o potrivire Shazam și nu repornesc temporizatorul.
-- Pauza, oprirea, schimbarea postului sau pierderea rețelei anulează cererea
-  în browser. Funcția Python poate termina operația deja începută.
-- Rezultatul apare în player, în titlul filei și în comenzile media.
-  Dacă următoarea captură nu identifică o piesă sau apare o eroare, zona
-  se golește și redarea continuă.
+- Serverul repetă identificarea la aproximativ **15 secunde** cât timp
+  lipsesc datele postului. Include durata capturii în interval, așteaptă
+  finalizarea verificării în curs și respectă pauza indicată de `Retry-After`.
+- Pe aceeași instanță Node, toți ascultătorii aceluiași post împart
+  verificarea. Ultima deconectare anulează următoarea verificare și oprește
+  așteptarea rezultatului. Python poate termina captura deja începută.
+- Datele postului au prioritate. Când apar, serverul oprește identificarea.
+  Playerul șterge potrivirea salvată și schimbă pictograma, chiar dacă piesa
+  e aceeași. Un bloc ICY gol nu șterge o piesă recunoscută.
+- Evenimentul SSE pentru o potrivire conține `artist`, `title`,
+  `source: "shazam"` și `validForMs`, timpul rămas din cache. În această
+  fereastră, serverul trimite piesa imediat unui nou ascultător pe aceeași
+  instanță. La **reîncărcare și redare** în aceeași filă, playerul o poate
+  restaura imediat din `sessionStorage`, fără să prelungească valabilitatea.
+- Pe **toate posturile**, playerul afișează imediat o piesă identificată de
+  Shazam, inclusiv când diferă tempoul sau tonalitatea. Fiecare identificare
+  reia numărătoarea de la zero, chiar dacă reconfirmă aceeași piesă.
+- La prima captură fără potrivire, playerul păstrează ultima piesă recunoscută.
+  După **două capturi consecutive fără potrivire** (de obicei în jur de 30 de
+  secunde de la ultima identificare), șterge piesa din player, titlul filei,
+  comenzile media și cache-ul filei. Dacă postul transmite între timp un titlu,
+  acesta are prioritate.
+- O captură finalizată fără potrivire (HTTP 200 cu `null`) primește un ID unic.
+  Python îl salvează în cache și îl transmite prin `X-Recognition-Miss`.
+  Node trimite prin SSE `{"source":"shazam","matched":false,"missId":"…"}`.
+  La reconectare, același ID contează o singură dată în filă.
+- Metadatele goale, capturile în curs (`202`), erorile temporare și limitările
+  (`429`) lasă numărătoarea neschimbată. Titlul Shazam expiră oricum după
+  **90 de secunde** de la ultima confirmare. Afișarea nu prelungește cache-ul.
 
 [Funcția Python](api/identify.py) acceptă doar ID-uri din [catalog](src/stations.json).
 Citește aproximativ 12 secunde de MP3 sau AAC direct de la post și păstrează
@@ -111,26 +131,59 @@ păstrează fragmentele audio.
 
 #### Cache comun pe post și consum
 
-- În același proces Python, un singur ascultător pornește captura pentru
-  un post. Instanțele din aceeași regiune împart rezultatul, inclusiv
-  `null`, prin [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache).
-  Fereastra de 15 secunde începe la pornirea capturii. Dacă durează mai mult,
-  rezultatul rămâne disponibil cel puțin o secundă.
-- O instanță care vede o captură în curs răspunde cu `202`. Browserul
-  verifică din nou după 4 secunde și păstrează titlul între timp.
-  Marcajul din cache expiră după 26 de secunde. Rezervarea nu e atomică,
-  așa că două instanțe pornite simultan pot face identificări duble.
+- Fiecare instanță Node verifică [rezultatul regional](server/recognitionCache.ts)
+  înainte să apeleze Python. Ambele funcții folosesc aceeași cheie în
+  [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache), cu spațiul
+  de nume `recognition-v1` și ID-ul postului. Doar Python scrie în cache.
+- Node trimite prin SSE o piesă încă valabilă. Respectă și un rezultat gol,
+  o eroare temporară sau o pauză cerută de Shazam, fără o nouă invocare Python.
+  Dacă înregistrarea lipsește, a expirat sau nu poate fi citită, apelează Python.
+- Fereastra de 15 secunde începe la pornirea capturii. Dacă durează mai mult,
+  rezultatul rămâne disponibil cel puțin o secundă. Instanțele care au
+  reutilizat rezultatul așteaptă între 1,2 și 2 secunde după expirare înainte
+  de următoarea citire, pentru ca prima instanță să poată începe noua captură.
+  Acest interval nu prelungește valabilitatea piesei.
+- O captură în curs are un marcaj `202` timp de cel mult 26 de secunde.
+  Node recitește cache-ul după cel mult 4 secunde. În același proces Python,
+  capturile unui post se execută pe rând. Între procese, rezervarea nu e
+  atomică. Două instanțe pot porni capturi simultane pe un cache gol.
 - `X-Recognition-Cache` indică `hit` sau `miss`, iar `Retry-After` indică
   timpul rămas până la următoarea verificare. La răspunsuri `429` consecutive,
   postul intră în pauză 30, apoi 60 și cel mult 120 de secunde. ShazamIO
   face o singură încercare pentru fiecare captură.
-- Fiecare filă activă face cereri către Vercel la verificările periodice.
-  O potrivire reluată local nu necesită o cerere suplimentară de identificare.
-  Pe Hobby, citirile și scrierile au cote lunare.
+- Fiecare filă care folosește SSE are propria conexiune. O citire din cache
+  în Node consumă din cota de citiri. Apelurile către Python consumă invocări
+  Vercel inclusiv când Python găsește o potrivire în cache. Pe Hobby, citirile
+  și scrierile au cote lunare.
   Dacă lipsește cache-ul regional, rezultatul se reutilizează local în
   fiecare proces. ShazamIO este un client neoficial, fără cheie API.
   Accesul poate fi limitat sau întrerupt. Vezi
   [termenii Apple, secțiunea F](https://www.apple.com/legal/internet-services/itunes/ro/terms.html).
+
+#### Verificare în jurnalele Vercel
+
+În Runtime Logs, filtrează după `station=radio-pro-b-romania` pentru Pro-B.
+Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
+și proces, `listeners` numără conexiunile SSE active după fiecare `sse=join`
+și `sse=leave`. Două file ale aceluiași utilizator pot conta de două ori.
+
+| Mesaj | Ce măsoară |
+| --- | --- |
+| `cache=hit` | Node a găsit rezultatul sau marcajul în cache și a evitat apelul Python. |
+| `python=start` | Node a inițiat o cerere de identificare. |
+| `python=hit` sau `python=miss` | Python a reutilizat o înregistrare sau a inițiat o captură. |
+| `shazam=start` | Python a obținut fragmentul audio și a pornit recunoașterea. |
+
+La un răspuns `status=200`, câmpul `match` arată dacă există o piesă validă.
+Pentru Pro-B, `match=true` include în `track` artistul și titlul transmise prin
+SSE. Pentru orice post, `match=false` indică o captură fără piesă identificată.
+Compară ora și titlul cu `python=miss` pentru o captură nouă și cu `python=hit`
+sau `cache=hit` pentru un rezultat reutilizat. Jurnalul nu păstrează audio.
+
+Pentru numărul de conexiuni simultane, însumează ultima valoare `listeners`
+pe fiecare instanță la același moment. Pentru a compara invocările Python
+cu recunoașterile începute, numără separat `python=start` și `shazam=start`
+în același interval. Logurile aplicației nu conțin date despre ascultători.
 
 #### Testare locală
 
@@ -145,8 +198,10 @@ python3 -m venv .venv
 .venv/bin/python api/identify.py
 ```
 
-Local, Vite redirecționează doar ruta de identificare la `127.0.0.1:8765`.
-Testele Python și Playwright simulează răspunsurile serviciului.
+Local, serverul SSE apelează Python direct la `127.0.0.1:8765`. Pe Vercel
+folosește doar domeniile proiectului din variabilele de sistem. Pentru un
+preview protejat poate transmite cookie-ul de acces `_vercel_jwt` doar
+către aceeași gazdă. Testele automate simulează răspunsurile serviciului.
 
 ### Caută piesa
 
@@ -311,15 +366,40 @@ Notă: dacă sumarul text afișează numere de linii lângă un fișier care are
 `server/nowPlaying.test.ts` simulează fluxuri fragmentate, schimbări de piesă,
 abonări simultane, revenirea de la sursa publică la ICY și anularea cererilor.
 
-### E2E tests — `e2e/radio.spec.js` (Playwright)
+### Teste E2E în Chromium (Playwright)
 
 Testează aplicația completă în Chromium real. Stream-urile radio sunt interceptate și servite local (`test-tone.mp3`, plus un playlist HLS mock cu segmente `.ts` reale pentru stația FIP — Chromium redă `.m3u8` nativ).
 
 Testele folosesc roluri accesibile (`getByRole`, helper-ul `ui()`) și verifică textul vizibil, titlul paginii și starea butoanelor. Titlul afișează doar text, iar faviconul rămâne static indiferent de starea playerului.
 
+Pentru suita completă instalează și dependențele Python 3.12+ în `.venv`,
+ca la [testarea locală](#testare-locală). Playwright pornește și oprește
+automat serverele de test.
+
 ```bash
-npm run test:e2e  # playwright test
+npm run test:e2e
+npm run test:e2e -- e2e/shazam.spec.js  # doar recunoașterea audio
 ```
+
+[Testele Shazam](e2e/shazam.spec.js) folosesc funcția Python de identificare,
+clientul ShazamIO, serverul Node și conexiuni SSE reale. [Procesul de test](e2e/shazam_server.py)
+simulează fragmentele audio, amprentele și răspunsurile serviciului extern.
+Cache-ul rămâne local. Testele nu trimit cereri la Shazam, Vercel sau posturi.
+
+- Opt ascultători pe patru posturi primesc câte două piese, în ordine diferită.
+  Verificăm adresa audio, fiecare titlu din SSE, artistul și piesa din player, pictograma sursei,
+  titlul filei și comenzile media.
+- Când al doilea browser deschide Pro-B în cele 15 secunde de valabilitate,
+  verificăm că primește aceeași piesă din cache fără o captură nouă.
+- Cu Europa FM și Pro-B în paralel, Europa FM afișează piesa de la post și
+  numai Pro-B pornește recunoașterea audio.
+- Pe Pro-B verificăm afișarea imediată a unui remix cu tempo diferit, păstrarea
+  titlului la prima ratare, ștergerea după a doua și revenirea la următoarea piesă.
+- După schimbarea postului verificăm că un răspuns întârziat de la postul
+  anterior nu înlocuiește piesa curentă.
+
+Rezultatele cunoscute verifică ce face aplicația cu răspunsul primit.
+Precizia recunoașterii unei piese reale se verifică separat.
 
 | Grup | Test | Ce verifică |
 |---|---|---|

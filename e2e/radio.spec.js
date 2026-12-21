@@ -148,6 +148,21 @@ function songEvent(route, song) {
   });
 }
 
+async function mockSongEvents(page) {
+  await page.addInitScript(() => {
+    window.sources = [];
+    window.EventSource = class {
+      constructor(url) {
+        this.url = url;
+        this.closed = false;
+        window.sources.push(this);
+      }
+      close() { this.closed = true; }
+      send(song) { this.onmessage({ data: JSON.stringify(song) }); }
+    };
+  });
+}
+
 async function expectMediaInfo(page, station, subtitle) {
   const info = await page.evaluate(() => {
     const { title, artist } = navigator.mediaSession.metadata;
@@ -159,7 +174,7 @@ async function expectMediaInfo(page, station, subtitle) {
 // Never contact live broadcasters for metadata during playback tests.
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/now-playing?*', route => songEvent(route, null));
-  await page.route('**/api/identify?*', route => route.fulfill({ contentType: 'application/json', body: 'null' }));
+  await page.route('**/api/identify?*', () => { throw new Error('Recognition must run on the server'); });
 });
 
 test.describe('Radio Player E2E', () => {
@@ -241,7 +256,9 @@ test.describe('Radio Player E2E', () => {
     expect(Math.abs(box.x + box.width / 2 - 160)).toBeLessThan(1);
     const icon = status.getByRole('img', { name: 'Titlu transmis de post' });
     await expect(icon).toBeVisible();
-    expect((await icon.boundingBox()).x).toBeGreaterThan(box.x + box.width);
+    const source = await icon.boundingBox();
+    expect(source.x + source.width / 2).toBeCloseTo(160, 1);
+    expect(source.y + source.height).toBeLessThan((await status.getByText('A & B').boundingBox()).y);
     await expect(status.getByText('A & B')).toBeVisible();
     expect((await c.pauseButton.boundingBox()).y).toBe(y);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
@@ -314,7 +331,7 @@ test.describe('Radio Player E2E', () => {
     expect(title.y - artist.y - artist.height).toBeCloseTo(1);
     const prompt = button.locator('#trackSearch');
     await expect(button).toHaveAccessibleName(
-      `${song.artist} ${song.title} Titlu transmis de post Salvează pe Spotify, YouTube sau Apple Music`);
+      `Titlu transmis de post ${song.artist} ${song.title} Salvează pe Spotify, YouTube sau Apple Music`);
     await expect(prompt.locator('svg')).toHaveCount(3);
     const poster = await c.posterButton.boundingBox();
     const row = await prompt.boundingBox();
@@ -462,151 +479,186 @@ test.describe('Radio Player E2E', () => {
     await expect(dialog).toBeHidden();
   });
 
-  test('automatically identifies each playing station after five seconds without metadata', async ({ page }) => {
+  test('receives Shazam over one SSE connection for every station without usable metadata', async ({ page }) => {
     test.setTimeout(60_000);
-    await page.clock.install();
     await mockStreams(page);
     const stations = JSON.parse(readFileSync('src/stations.json', 'utf8'));
-    const attempts = [];
-    await page.route('**/api/identify?*', route => {
-      attempts.push(new URL(route.request().url()).searchParams.get('station'));
-      return route.fulfill({ json: { title: 'Piesa', artist: 'Artist' } });
+    const subscriptions = [];
+    await page.route('**/api/now-playing?*', route => {
+      const request = route.request();
+      expect(request.method()).toBe('GET');
+      expect(request.headers().accept).toBe('text/event-stream');
+      subscriptions.push(new URL(request.url()).searchParams.get('station'));
+      return songEvent(route, { title: 'Piesa', artist: 'Artist', source: 'shazam', validForMs: 8000 });
     });
     await page.goto('/');
     await page.locator('#player').evaluate(audio => { audio.loop = true; });
-    const button = page.getByRole('button', { name: 'Ce piesă e?' });
     const c = ui(page);
     for (const [index, station] of stations.entries()) {
       await (index ? c.nextButton : c.playButton).click();
-      await expect(page).toHaveTitle(station.name);
-      await expect(c.pauseButton).toBeVisible();
-      await page.clock.fastForward(4000);
-      expect(attempts).toHaveLength(index);
-      await expect(button).toHaveCount(0);
-      await page.clock.fastForward(1001);
       await expect(page).toHaveTitle(station.name + ' | Artist – Piesa');
       await expect(page.getByRole('img', { name: 'Piesă identificată cu Shazam' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Ce piesă e?' })).toHaveCount(0);
     }
-    expect(attempts).toEqual(stations.map(station => station.id));
+    expect(subscriptions).toEqual(stations.map(station => station.id));
   });
 
-  test('prefers broadcast metadata over a pending lookup and an identical Shazam match', async ({ page }) => {
-    await mockStreams(page);
-    await page.clock.install();
-    await page.addInitScript(() => {
-      window.EventSource = class {
-        constructor() { window.sendSong = song => this.onmessage({ data: JSON.stringify(song) }); }
-        close() {}
-      };
-    });
-    let attempts = 0;
-    await page.route('**/api/identify?station=europa-fm', route => {
-      if (++attempts === 2) return route.fulfill({ json: { artist: 'A', title: 'B' } });
-    });
-    await page.goto('/');
-    await page.locator('#player').evaluate(audio => { audio.loop = true; });
-    await ui(page).nextButton.click();
-    await page.waitForFunction(() => !!window.sendSong);
-    const pending = page.waitForRequest('**/api/identify?station=europa-fm');
-    await page.clock.fastForward(5001);
-    await pending;
-    const cancelled = page.waitForEvent('requestfailed', r => r.url().includes('/api/identify?'));
-    await page.evaluate(() => window.sendSong({ artist: 'Post', title: 'Prima' }));
-    await cancelled;
-    await expect(page).toHaveTitle('Europa FM | Post – Prima');
-    await page.clock.fastForward(30_000);
-    expect(attempts).toBe(1);
-    await page.evaluate(() => window.sendSong(null));
-    await page.clock.fastForward(5001);
-    await expect(page).toHaveTitle('Europa FM | A – B');
-    await page.evaluate(() => window.sendSong(null));
-    await expect(page.getByRole('img', { name: 'Piesă identificată cu Shazam' })).toBeVisible();
-    await page.evaluate(() => window.sendSong({ artist: 'A', title: 'B' }));
-    await expect(page.getByRole('img', { name: 'Titlu transmis de post' })).toBeVisible();
-    // A broadcast update invalidates the saved match, even for the same song.
-    await page.evaluate(() => window.sendSong(null));
-    await expect(page).toHaveTitle('Europa FM');
-    await page.evaluate(() => window.sendSong({ artist: 'A', title: 'B' }));
-    await page.clock.fastForward(61_000);
-    await expect(page).toHaveTitle('Europa FM | A – B');
-    expect(attempts).toBe(2);
-  });
-
-  test('updates Pro-B every 15 seconds and stops on pause', async ({ page }) => {
+  async function startProB(page) {
     await page.clock.install();
     await mockStreams(page);
-    await page.route('**/api/now-playing?station=radio-pro-b-romania', route => route.fulfill({
-      contentType: 'text/event-stream',
-      body: 'retry: 120000\ndata: null\n\n',
-    }));
-    let attempts = 0;
-    await page.route('**/api/identify?station=radio-pro-b-romania', route => {
-      attempts++;
-      expect(route.request().method()).toBe('POST');
-      expect(route.request().postData()).toBeNull();
-      expect(route.request().headers()['x-coji-action']).toBe('identify');
-      return route.fulfill({ json: { title: attempts === 1 ? 'Piesa mea' : 'Piesa nouă', artist: 'Artist' } });
-    });
-    await page.route('https://itunes.apple.com/**', route => route.fulfill({ json: { results: [] } }));
+    await mockSongEvents(page);
     await page.goto('/');
     await page.locator('#player').evaluate(audio => { audio.loop = true; });
     const c = ui(page);
     await c.stationPicker.click();
     await page.getByRole('option', { name: 'Radio Pro-B România' }).click();
     await expect(c.pauseButton).toBeVisible();
+    await page.waitForFunction(() => window.sources.length === 1);
+    return c;
+  }
+
+  const send = (page, song) => page.evaluate(data => window.sources[0].send(data), song);
+  const match = { title: 'Piesa mea', artist: 'Artist', source: 'shazam', validForMs: 8000 };
+  const miss = missId => ({ source: 'shazam', matched: false, missId });
+
+  test('ignores both old subscriptions after switching from Pro-B to Vanilla and back', async ({ page }) => {
+    const c = await startProB(page);
+    await c.nextButton.click();
+    await page.waitForFunction(() => window.sources.length === 2);
+    await c.prevButton.click();
+    await page.waitForFunction(() => window.sources.length === 3);
+    expect(await page.evaluate(() => window.sources.map(s => [s.url, s.closed]))).toEqual([
+      ['/api/now-playing?station=radio-pro-b-romania', true],
+      ['/api/now-playing?station=vanilla-radio-deep', true],
+      ['/api/now-playing?station=radio-pro-b-romania', false],
+    ]);
+    await page.evaluate(song => {
+      const [old, vanilla, current] = window.sources;
+      current.send(song);
+      vanilla.send({ ...song, title: 'Vanilla' });
+      old.send({ ...song, title: 'Old' });
+      old.send({ source: 'shazam', matched: false, missId: 'old-1' });
+      old.send({ source: 'shazam', matched: false, missId: 'old-2' });
+    }, match);
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
+    await expect(page.locator('#trackTitle')).toHaveText(match.title);
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa mea – Artist');
+    expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('recognition:radio-pro-b-romania')).title))
+      .toBe(match.title);
+  });
+
+  test('updates Pro-B in place on the same connection and ignores messages after pause', async ({ page }) => {
+    await page.route('https://itunes.apple.com/**', route => route.fulfill({ json: { results: [] } }));
+    const c = await startProB(page);
     const y = (await c.pauseButton.boundingBox()).y;
-    expect(attempts).toBe(0);
-    await page.clock.fastForward(5001);
+    await send(page, null);
+    await send(page, match);
     await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
     await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa mea – Artist');
+    const icon = await page.getByRole('img', { name: 'Piesă identificată cu Shazam' }).boundingBox();
+    const artist = await page.locator('#trackArtist').boundingBox();
+    expect(icon.x + icon.width / 2).toBeCloseTo(artist.x + artist.width / 2, 1);
+    expect(icon.y + icon.height).toBeLessThan(artist.y);
     await page.getByRole('button', { name: /Salvează pe/ }).click();
     await expect(page.getByRole('link', { name: 'Spotify' })).toHaveAttribute('href',
       'https://open.spotify.com/search/Artist%20Piesa%20mea');
     await page.keyboard.press('Escape');
-    await page.clock.fastForward(13_000);
-    expect(attempts).toBe(1);
-    await page.clock.fastForward(2001);
+    await page.clock.fastForward(15_000);
+    await send(page, { ...match, title: 'Piesa nouă' });
     await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa nouă');
     await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa nouă – Artist');
     expect((await c.pauseButton.boundingBox()).y).toBe(y);
     await c.pauseButton.click();
-    await page.clock.fastForward(60_001);
-    expect(attempts).toBe(2);
+    await expect(c.playButton).toBeVisible();
+    expect(await page.evaluate(() => window.sources.map(source => source.closed))).toEqual([true]);
+    await send(page, match);
     await expect(page).toHaveTitle('Radio Pro-B România');
     await expectMediaInfo(page, 'Radio Pro-B România', 'Coji Radio Player');
   });
 
-  test('restores a fresh Shazam title on play after reload without restarting its timer', async ({ page }) => {
-    await page.clock.install();
-    await mockStreams(page);
-    let attempts = 0;
-    await page.route('**/api/identify?station=radio-pro-b-romania', route => {
-      attempts++;
-      return route.fulfill({
-        headers: { 'Retry-After': '8' },
-        json: { title: attempts === 1 ? 'Prima' : 'A doua', artist: 'Artist' },
-      });
-    });
-    await page.goto('/');
-    const c = ui(page);
-    await c.stationPicker.click();
-    await page.getByRole('option', { name: 'Radio Pro-B România' }).click();
+  test('keeps a match for up to 90 seconds after its last confirmation, then accepts new songs', async ({ page }) => {
+    const c = await startProB(page);
+    await send(page, match);
+    await page.clock.fastForward(70_000);
+    await send(page, null);
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
+    await send(page, match);
+    await page.clock.fastForward(30_000);
+    await send(page, miss('incomplete-mix'));
+    await send(page, null);
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa mea – Artist');
+    await page.clock.fastForward(61_000);
+    await expect(page).toHaveTitle('Radio Pro-B România');
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Coji Radio Player');
     await expect(c.pauseButton).toBeVisible();
-    await page.clock.fastForward(5001);
-    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Prima');
+    await send(page, { ...match, title: 'A doua' });
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – A doua');
+    expect(await page.evaluate(() => window.sources.length)).toBe(1);
+  });
+
+  test('counts two distinct missed captures even with empty metadata or a cached replay', async ({ page }) => {
+    const c = await startProB(page);
+    await send(page, match);
+    await send(page, miss('first'));
+    await send(page, null);
+    await send(page, miss('first'));
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa mea – Artist');
+    await send(page, miss('second'));
+    await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
+    await expect(page).toHaveTitle('Radio Pro-B România');
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Coji Radio Player');
+    expect(await page.evaluate(() => sessionStorage.getItem('recognition:radio-pro-b-romania'))).toBeNull();
+    await expect(c.pauseButton).toBeVisible();
+    await send(page, { ...match, title: 'Următoarea' });
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Următoarea');
+    expect(await page.evaluate(() => window.sources.length)).toBe(1);
+  });
+
+  test('a reconfirmation resets the miss count on Vanilla too', async ({ page }) => {
+    const c = await startProB(page);
+    await c.nextButton.click();
+    await page.waitForFunction(() => window.sources.length === 2);
+    const publish = data => page.evaluate(event => window.sources[1].send(event), data);
+    await publish(match);
+    await publish(miss('first'));
+    await publish(match);
+    await publish(miss('second'));
+    await expect(page).toHaveTitle('Vanilla Radio Deep | Artist – Piesa mea');
+    await publish(miss('third'));
+    await expect(page).toHaveTitle('Vanilla Radio Deep');
+    await expectMediaInfo(page, 'Vanilla Radio Deep', 'Coji Radio Player');
+  });
+
+  test('prefers radio metadata even for the same song and clears Shazam expiry', async ({ page }) => {
+    await startProB(page);
+    await send(page, match);
+    await send(page, miss('first'));
+    await expect(page.getByRole('img', { name: 'Piesă identificată cu Shazam' })).toBeVisible();
+    await send(page, { title: match.title, artist: match.artist });
+    await send(page, miss('second'));
+    await send(page, miss('third'));
+    await expect(page.getByRole('img', { name: 'Titlu transmis de post' })).toBeVisible();
+    await page.clock.fastForward(91_000);
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
+    await send(page, null);
+    await expect(page).toHaveTitle('Radio Pro-B România');
+  });
+
+  test('restores a fresh match immediately on reload and respects the SSE cache deadline', async ({ page }) => {
+    const c = await startProB(page);
+    await send(page, match);
     await page.clock.fastForward(5000);
     await page.reload();
     await expect(page).toHaveTitle('Radio Pro-B România');
-    await page.locator('#player').evaluate(audio => { audio.loop = true; });
     await c.playButton.click();
     await expect(c.pauseButton).toBeVisible();
-    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Prima', { timeout: 1000 });
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea', { timeout: 1000 });
+    await send(page, null);
     await expect(page.getByRole('img', { name: 'Piesă identificată cu Shazam' })).toBeVisible();
-    await expectMediaInfo(page, 'Radio Pro-B România', 'Prima – Artist');
-    expect(attempts).toBe(1);
-    await page.clock.fastForward(3200);
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa mea – Artist');
+    await send(page, { ...match, title: 'A doua' });
     await expect(page).toHaveTitle('Radio Pro-B România | Artist – A doua');
-    expect(attempts).toBe(2);
     await c.pauseButton.click();
     await page.clock.fastForward(8500);
     await page.reload();
@@ -616,65 +668,15 @@ test.describe('Radio Player E2E', () => {
     await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
   });
 
-  test('waits for a shared capture and cancels future checks offline', async ({ page, context }) => {
-    await page.clock.install();
-    await mockStreams(page);
-    let attempts = 0;
-    await page.route('**/api/identify?*', route => {
-      if (++attempts === 1) return route.fulfill({ status: 202, headers: { 'Retry-After': '4' }, body: 'null' });
-      return route.fulfill({ json: { title: 'Piesa', artist: 'Artist' } });
-    });
-    await page.goto('/');
-    await page.locator('#player').evaluate(audio => { audio.loop = true; });
-    await ui(page).playButton.click();
-    await expect(ui(page).pauseButton).toBeVisible();
-    const pending = page.waitForResponse('**/api/identify?*');
-    await page.clock.fastForward(5001);
-    await pending;
-    await expect(page).toHaveTitle('Kiss FM');
-    await page.clock.fastForward(4500);
-    await expect(page).toHaveTitle('Kiss FM | Artist – Piesa');
+  test('stops recognition events when offline', async ({ page, context }) => {
+    await startProB(page);
+    await send(page, match);
     await context.setOffline(true);
-    await expect(page).toHaveTitle('Kiss FM');
+    await page.waitForFunction(() => window.sources[0].closed);
+    await send(page, match);
+    await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
     await page.clock.fastForward(60_000);
-    expect(attempts).toBe(2);
-  });
-
-  test('keeps Pro-B playing after no match and cancels identification when switching stations', async ({ page }) => {
-    await page.clock.install();
-    await mockStreams(page);
-    await page.route('**/api/now-playing?station=radio-pro-b-romania', route => route.fulfill({
-      contentType: 'text/event-stream', body: 'retry: 120000\ndata: null\n\n',
-    }));
-    let attempts = 0;
-    await page.route('**/api/identify?station=radio-pro-b-romania', route => {
-      if (++attempts === 1) return route.fulfill({ contentType: 'application/json', body: 'null' });
-      if (attempts === 2) return route.fulfill({ status: 429, headers: { 'Retry-After': '30' }, body: 'null' });
-    });
-    await page.goto('/');
-    await page.locator('#player').evaluate(audio => { audio.loop = true; });
-    const c = ui(page);
-    await c.stationPicker.click();
-    await page.getByRole('option', { name: 'Radio Pro-B România' }).click();
-    await expect(c.pauseButton).toBeVisible();
-    for (const delay of [6000, 16000]) {
-      const response = page.waitForResponse('**/api/identify?station=radio-pro-b-romania');
-      await page.clock.fastForward(delay);
-      await response;
-      await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
-    }
-    await page.clock.fastForward(20_000);
-    expect(attempts).toBe(2);
-    const pending = page.waitForRequest('**/api/identify?station=radio-pro-b-romania');
-    await page.clock.fastForward(11_000);
-    await pending;
-    await page.clock.fastForward(16_000);
-    const cancelled = page.waitForEvent('requestfailed', r => r.url().endsWith('/api/identify?station=radio-pro-b-romania'));
-    await c.prevButton.click();
-    await cancelled;
-    await expect(page).toHaveTitle('Radio România Muzical');
-    await expect(c.pauseButton).toBeVisible();
-    expect(attempts).toBe(3);
+    expect(await page.evaluate(() => window.sources.length)).toBe(1);
   });
 
   test('reads ICY music and audio from one request without an API connection', async ({ page }) => {
@@ -716,22 +718,40 @@ test.describe('Radio Player E2E', () => {
     await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
   });
 
+  test('uses SSE for station branding and closes it when a direct ICY title returns', async ({ page }) => {
+    await mockStreams(page);
+    await mockSongEvents(page);
+    await page.goto('/');
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+    await page.evaluate(() => {
+      document.getElementById('player').loop = true;
+      navigator.serviceWorker.controller.postMessage = (message, ports) => {
+        if (message.type === 'listen-icy') window.icy = ports[0];
+      };
+    });
+    await ui(page).playButton.click();
+    await page.waitForFunction(() => window.icy);
+    await page.evaluate(() => window.icy.postMessage('KissFM Live! - #1 Hit Radio'));
+    await page.waitForFunction(() => window.sources.length === 1);
+    await send(page, match);
+    await expect(page).toHaveTitle('Kiss FM | Artist – Piesa mea');
+    await page.evaluate(() => window.icy.postMessage('KissFM - Artist - Direct'));
+    await expect(page).toHaveTitle('Kiss FM | Artist – Direct');
+    await expect(page.getByRole('img', { name: 'Titlu transmis de post' })).toBeVisible();
+    expect(await page.evaluate(() => window.sources.map(source => source.closed))).toEqual([true]);
+    await send(page, match);
+    await expect(page).toHaveTitle('Kiss FM | Artist – Direct');
+    await page.evaluate(() => window.icy.postMessage('KissFM Live! - #1 Hit Radio'));
+    await page.waitForFunction(() => window.sources.length === 2);
+    await page.evaluate(() => window.sources[1].send({ title: 'Altă piesă', artist: 'Artist' }));
+    await expect(page).toHaveTitle('Kiss FM | Artist – Altă piesă');
+  });
+
   test('updates the background tab title on the same SSE connection until playback pauses', async ({ page }) => {
     const c = ui(page);
     await page.clock.install();
     await mockStreams(page);
-    await page.addInitScript(() => {
-      window.sources = [];
-      window.EventSource = class {
-        constructor(url) {
-          this.url = url;
-          this.closed = false;
-          window.sources.push(this);
-        }
-        close() { this.closed = true; }
-        send(song) { this.onmessage({ data: JSON.stringify(song) }); }
-      };
-    });
+    await mockSongEvents(page);
     await page.goto('/');
     await page.locator('#player').evaluate(audio => { audio.loop = true; });
     await c.nextButton.click();

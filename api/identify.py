@@ -65,6 +65,7 @@ async def identify(station):
         audio = await sample(station)
         # The default client retries some errors up to 20 times, including 429.
         async with HTTPClient(ExponentialRetry(attempts=1)) as client:
+            print(f"radio station={station} shazam=start", flush=True)
             result = await Shazam(http_client=client).recognize(audio)
         if not isinstance(result.get("matches"), list):
             raise ValueError("Unexpected recognition response")
@@ -108,6 +109,9 @@ def lookup(station):
         try:
             song = asyncio.run(identify(station))
             result = {"status": "200 OK", "song": song, "until": max(started + INTERVAL, time.time() + 1)}
+            if song is None:
+                # Replaying this capture from any cache must count as just one miss.
+                result["missId"] = owner
         except RateLimited:
             cooldown = min(120, previous.get("cooldown", 15) * 2)
             result = {"status": "429 Too Many Requests", "cooldown": cooldown, "until": time.time() + cooldown}
@@ -138,6 +142,8 @@ def app(environ, start_response):
         status, song = result["status"], result.get("song")
         delay = 4 if "owner" in result else max(1, ceil(result["until"] - time.time()))
         headers.extend([("Retry-After", str(delay)), ("X-Recognition-Cache", source)])
+        if "missId" in result:
+            headers.append(("X-Recognition-Miss", result["missId"]))
     start_response(status, headers)
     return [json.dumps(song).encode()]
 

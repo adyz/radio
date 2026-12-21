@@ -120,28 +120,26 @@
 
 
       <!-- Reserve room for the song and its search menu in every playback state. -->
-      <div class="relative z-10 mt-4 grid h-16 grid-cols-1 place-items-center px-4 text-center text-xs">
-        <div id="loadingMsg" class="col-start-1 row-start-1 mb-5 text-Brown invisible">Se încarcă...</div>
-        <div id="errorMsg" class="col-start-1 row-start-1 mb-5 text-Red invisible">Eroare la încărcarea postului radio.</div>
+      <div class="relative z-10 mt-1 grid h-[76px] grid-cols-1 place-items-center px-4 text-center text-xs">
+        <div id="loadingMsg" class="col-start-1 row-start-1 mb-2 text-Brown invisible">Se încarcă...</div>
+        <div id="errorMsg" class="col-start-1 row-start-1 mb-2 text-Red invisible">Eroare la încărcarea postului radio.</div>
         <div role="status" aria-atomic="true" class="col-start-1 row-start-1 w-full min-w-0">
           <button id="nowPlayingTrack" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="songSearch"
-            class="mx-auto flex h-16 w-fit max-w-full cursor-pointer flex-col justify-center rounded-lg text-center">
-            <span id="trackArtist" class="truncate text-[14px] leading-[17px] font-medium text-Brown/80"></span>
-            <span class="mt-px grid max-w-full grid-cols-[16px_minmax(0,auto)_16px] items-center gap-[5px] self-center">
-              <span id="trackTitle" class="col-start-2 overflow-hidden whitespace-nowrap text-[17px] leading-5 font-semibold text-Logo"></span>
-              <span id="trackSource" role="img" class="text-Brown/75">
-                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24">
-                  <g data-radio>
-                    <circle cx="12" cy="10" r="2"/>
-                    <path d="M7.6 5.6a6.2 6.2 0 0 0 0 8.8m8.8 0a6.2 6.2 0 0 0 0-8.8M4.9 2.9a10 10 0 0 0 0 14.2m14.2 0a10 10 0 0 0 0-14.2M12 12v9"/>
-                  </g>
-                  <g data-shazam>
-                    <circle cx="12" cy="12" r="10.5"/>
-                    <path d="M10.2 5.8 7.4 8.6a3.6 3.6 0 0 0 5.1 5.1l1.3-1.3M13.8 18.2l2.8-2.8a3.6 3.6 0 0 0-5.1-5.1l-1.3 1.3"/>
-                  </g>
-                </svg>
-              </span>
+            class="mx-auto flex w-fit max-w-full cursor-pointer flex-col justify-center rounded-lg text-center">
+            <span id="trackSource" role="img" class="mb-[3px] self-center text-Brown/75">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24">
+                <g data-radio>
+                  <circle cx="12" cy="10" r="2"/>
+                  <path d="M7.6 5.6a6.2 6.2 0 0 0 0 8.8m8.8 0a6.2 6.2 0 0 0 0-8.8M4.9 2.9a10 10 0 0 0 0 14.2m14.2 0a10 10 0 0 0 0-14.2M12 12v9"/>
+                </g>
+                <g data-shazam>
+                  <circle cx="12" cy="12" r="10.5"/>
+                  <path d="M10.2 5.8 7.4 8.6a3.6 3.6 0 0 0 5.1 5.1l1.3-1.3M13.8 18.2l2.8-2.8a3.6 3.6 0 0 0-5.1-5.1l-1.3 1.3"/>
+                </g>
+              </svg>
             </span>
+            <span id="trackArtist" class="truncate text-[14px] leading-[17px] font-medium text-Brown/80"></span>
+            <span id="trackTitle" class="mt-px overflow-hidden whitespace-nowrap text-[17px] leading-5 font-semibold text-Logo"></span>
             <span id="trackSearch" class="mt-[3px] flex items-center justify-center gap-2 whitespace-nowrap text-[11.5px] leading-[15px] font-medium text-Brown/75">
               <span>Salvează pe</span>
               <span class="h-px w-[13px] bg-Brown/25"></span>
