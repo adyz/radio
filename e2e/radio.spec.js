@@ -519,6 +519,7 @@ test.describe('Radio Player E2E', () => {
 
   const send = (page, song) => page.evaluate(data => window.sources[0].send(data), song);
   const match = { title: 'Piesa mea', artist: 'Artist', source: 'shazam', validForMs: 8000 };
+  const miss = missId => ({ source: 'shazam', matched: false, missId });
 
   test('ignores both old subscriptions after switching from Pro-B to Vanilla and back', async ({ page }) => {
     const c = await startProB(page);
@@ -536,7 +537,8 @@ test.describe('Radio Player E2E', () => {
       current.send(song);
       vanilla.send({ ...song, title: 'Vanilla' });
       old.send({ ...song, title: 'Old' });
-      old.send({ source: 'shazam', matched: false });
+      old.send({ source: 'shazam', matched: false, missId: 'old-1' });
+      old.send({ source: 'shazam', matched: false, missId: 'old-2' });
     }, match);
     await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
     await expect(page.locator('#trackTitle')).toHaveText(match.title);
@@ -582,6 +584,7 @@ test.describe('Radio Player E2E', () => {
     await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
     await send(page, match);
     await page.clock.fastForward(30_000);
+    await send(page, miss('incomplete-mix'));
     await send(page, null);
     await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa mea – Artist');
     await page.clock.fastForward(61_000);
@@ -593,12 +596,15 @@ test.describe('Radio Player E2E', () => {
     expect(await page.evaluate(() => window.sources.length)).toBe(1);
   });
 
-  test('clears Pro-B on an explicit Shazam miss but not on empty station metadata', async ({ page }) => {
+  test('counts two distinct missed captures even with empty metadata or a cached replay', async ({ page }) => {
     const c = await startProB(page);
     await send(page, match);
+    await send(page, miss('first'));
     await send(page, null);
+    await send(page, miss('first'));
     await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
-    await send(page, { source: 'shazam', matched: false });
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa mea – Artist');
+    await send(page, miss('second'));
     await expect(page.getByRole('status')).toHaveText('', { useInnerText: true });
     await expect(page).toHaveTitle('Radio Pro-B România');
     await expectMediaInfo(page, 'Radio Pro-B România', 'Coji Radio Player');
@@ -609,11 +615,29 @@ test.describe('Radio Player E2E', () => {
     expect(await page.evaluate(() => window.sources.length)).toBe(1);
   });
 
+  test('a reconfirmation resets the miss count on Vanilla too', async ({ page }) => {
+    const c = await startProB(page);
+    await c.nextButton.click();
+    await page.waitForFunction(() => window.sources.length === 2);
+    const publish = data => page.evaluate(event => window.sources[1].send(event), data);
+    await publish(match);
+    await publish(miss('first'));
+    await publish(match);
+    await publish(miss('second'));
+    await expect(page).toHaveTitle('Vanilla Radio Deep | Artist – Piesa mea');
+    await publish(miss('third'));
+    await expect(page).toHaveTitle('Vanilla Radio Deep');
+    await expectMediaInfo(page, 'Vanilla Radio Deep', 'Coji Radio Player');
+  });
+
   test('prefers radio metadata even for the same song and clears Shazam expiry', async ({ page }) => {
     await startProB(page);
     await send(page, match);
+    await send(page, miss('first'));
     await expect(page.getByRole('img', { name: 'Piesă identificată cu Shazam' })).toBeVisible();
     await send(page, { title: match.title, artist: match.artist });
+    await send(page, miss('second'));
+    await send(page, miss('third'));
     await expect(page.getByRole('img', { name: 'Titlu transmis de post' })).toBeVisible();
     await page.clock.fastForward(91_000);
     await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');

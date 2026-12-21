@@ -78,25 +78,22 @@ class Identify(unittest.TestCase):
             for response in requests:
                 self.assertEqual(response.result(), (200, {"title": "Piesa", "artist": "Artist"}))
             sample.assert_awaited_once_with("radio-pro-b-romania")
-            recognize.assert_awaited_once_with(b"mp3", max_skew=0.001)
+            recognize.assert_awaited_once_with(b"mp3")
             with patch.object(api.time, "time", return_value=api.time.time() + 15):
                 self.assertEqual(request()[0], 200)
             self.assertEqual(recognize.await_count, 2)
 
-    def test_filters_skewed_matches_before_caching_across_stations(self):
+    def test_keeps_tempo_and_pitch_shifted_matches_across_stations(self):
         song = {"artist": "Artist", "title": "Title"}
-        # Exercise the installed ShazamIO filter. Stub fingerprinting and the
-        # external response so no live audio or network request is needed.
+        # Exercise ShazamIO without live audio or an external request.
         with patch.object(api, "sample", return_value=b"mp3"), \
                 patch("shazamio.api.Recognizer") as core, \
                 patch.object(api.Shazam, "send_recognize_request_v2") as send:
             core.return_value.recognize_bytes = AsyncMock()
-            for station, time_skew, frequency_skew, expected in [
-                ("radio-pro-b-romania", 0.00005, -0.00008, song),
-                ("radio-pro-b-romania", 0.01443, 0, None),
-                ("vanilla-radio-deep", 0, -0.00354, None),
-                ("urban-fm", 0.001, -0.001, song),
-                ("kiss-fm", -0.00101, 0, None),
+            for station, time_skew, frequency_skew in [
+                ("radio-pro-b-romania", 0.01443, 0),
+                ("vanilla-radio-deep", 0, -0.00354),
+                ("kiss-fm", -0.00101, 0.02),
             ]:
                 with self.subTest(station=station, time=time_skew, frequency=frequency_skew):
                     self.shared.clear()
@@ -106,17 +103,28 @@ class Identify(unittest.TestCase):
                         "matches": [{"timeskew": time_skew, "frequencyskew": frequency_skew}],
                         "track": {"title": "Title", "subtitle": "Artist"},
                     }
-                    self.assertEqual(request(query="station=" + station), (200, expected))
+                    self.assertEqual(request(query="station=" + station), (200, song))
                     api.recent.clear()
-                    self.assertEqual(request(query="station=" + station), (200, expected))
+                    self.assertEqual(request(query="station=" + station), (200, song))
                     send.assert_awaited_once()
 
-    def test_no_match_does_not_invent_a_track(self):
+    def test_miss_id_survives_local_and_shared_cache_hits_until_the_next_sample(self):
         with patch.object(api, "sample", return_value=b"mp3"), \
                 patch.object(api.Shazam, "recognize", return_value={"matches": []}) as recognize:
-            self.assertEqual(request(), (200, None))
-            self.assertEqual(request(), (200, None))
+            first, local, shared, following = {}, {}, {}, {}
+            self.assertEqual(request(headers=first), (200, None))
+            self.assertEqual(request(headers=local), (200, None))
+            api.recent.clear()
+            self.assertEqual(request(headers=shared), (200, None))
+            miss_id = first["X-Recognition-Miss"]
+            self.assertTrue(miss_id)
+            self.assertEqual(local["X-Recognition-Miss"], miss_id)
+            self.assertEqual(shared["X-Recognition-Miss"], miss_id)
             recognize.assert_awaited_once()
+            with patch.object(api.time, "time", return_value=api.time.time() + api.INTERVAL):
+                self.assertEqual(request(headers=following), (200, None))
+            self.assertNotEqual(following["X-Recognition-Miss"], miss_id)
+            self.assertEqual(recognize.await_count, 2)
 
     def test_another_worker_shares_the_pending_capture_and_result(self):
         station = "radio-pro-b-romania"
@@ -124,10 +132,12 @@ class Identify(unittest.TestCase):
         with patch.object(api, "identify") as identify:
             self.shared[station] = {"owner": "worker", "until": api.time.time() + 25, "status": "202 Accepted"}
             self.assertEqual(request(headers=headers), (202, None))
+            self.assertNotIn("X-Recognition-Miss", headers)
             self.assertEqual(headers["Retry-After"], "4")
             song = {"title": "B", "artist": "A"}
             self.shared[station] = {"status": "200 OK", "song": song, "until": api.time.time() + 7}
             self.assertEqual(request(headers=headers), (200, song))
+            self.assertNotIn("X-Recognition-Miss", headers)
             self.assertEqual(headers["X-Recognition-Cache"], "hit")
             self.assertEqual(headers["Retry-After"], "7")
             identify.assert_not_called()

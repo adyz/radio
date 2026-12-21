@@ -37,8 +37,8 @@ async def shazam(self, sig, **options):
 
 
 if __name__ == "__main__":
-    # Exercise the real WSGI handler, per-station locks and ShazamIO response
-    # filter. Only the external services and the 15-second interval change.
+    # Exercise the real WSGI handler, per-station locks and ShazamIO client
+    # with local substitutes for the external services.
     records = {}
     identify.cache = Mock(get=records.get, set=lambda key, value, options: records.update({key: value}))
     identify.INTERVAL = int(sys.argv[1])

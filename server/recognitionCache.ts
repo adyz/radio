@@ -9,6 +9,7 @@ export async function readRecognition(station: Station) {
   if (!process.env.VERCEL) return;
   const entry = await cache.get(station.id) as {
     status?: string;
+    missId?: string;
     until?: number;
     song?: { artist?: unknown; title?: unknown } | null;
   } | null;
@@ -30,7 +31,7 @@ export async function readRecognition(station: Station) {
     case '200 OK': {
       if (remaining > 15_000) return;
       const song = track(station, entry.song?.artist, entry.song?.title);
-      if (entry.song === null || song) return { status: 200, delay: remaining, song };
+      if (entry.song === null || song) return { status: 200, delay: remaining, song, missId: entry.missId };
     }
   }
 }

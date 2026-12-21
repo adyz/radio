@@ -10,8 +10,8 @@ const interval = 15_000;
 // Retry-After from Python rounds up to whole seconds. A follower should
 // check just after the worker that initiated the previous capture.
 const followerDelay = 1200;
-type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number })
-  | { source: 'shazam'; matched: false };
+type RecognitionMiss = { source: 'shazam'; matched: false; missId: string };
+type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number }) | RecognitionMiss;
 type Listener = (song: LiveTrack | null) => void;
 type Identify = (station: Station, signal: AbortSignal) => Promise<Response>;
 
@@ -46,7 +46,7 @@ class LiveChannel {
   private stopRadio: () => void;
   private recognition?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
-  private latest?: RadioTrack | null;
+  private latest?: RadioTrack | RecognitionMiss | null;
   private freshUntil = 0;
 
   constructor(private station: Station) {
@@ -78,15 +78,13 @@ class LiveChannel {
     this.log(`${origin} status=${status}${match}${detail}`);
   }
 
-  private publishRecognition(song: RadioTrack | null | undefined, validForMs: number) {
-    // A completed Pro-B sample without a match supersedes the last title.
-    // A pending sample, transport error or cooldown says nothing about it.
-    if (song || (song === null && this.station.id === 'radio-pro-b-romania')) {
-      this.publish(song, validForMs);
-    }
+  private publishRecognition(song: RadioTrack | null | undefined, validForMs: number, missId?: string) {
+    // Only completed captures have a song or a stable miss ID.
+    if (song) this.publish(song, validForMs);
+    else if (song === null && missId) this.publish({ source: 'shazam', matched: false, missId }, validForMs);
   }
 
-  private publish(song: RadioTrack | null, validForMs = 0) {
+  private publish(song: RadioTrack | RecognitionMiss | null, validForMs = 0) {
     this.latest = song;
     this.freshUntil = validForMs ? Date.now() + validForMs : 0;
     for (const listener of this.listeners.keys()) this.replay(listener);
@@ -97,8 +95,8 @@ class LiveChannel {
     if (!this.freshUntil) return listener(this.latest);
     const validForMs = this.freshUntil - Date.now();
     if (validForMs <= 0) return;
-    if (this.latest) listener({ ...this.latest, source: 'shazam', validForMs });
-    else listener({ source: 'shazam', matched: false });
+    if (this.latest && 'title' in this.latest) listener({ ...this.latest, source: 'shazam', validForMs });
+    else listener(this.latest);
   }
 
   private startRecognition() {
@@ -124,7 +122,7 @@ class LiveChannel {
     if (signal.aborted) return;
     if (cached) {
       this.logRecognition('cache=hit', cached.status, cached.song);
-      this.publishRecognition(cached.song, cached.delay);
+      this.publishRecognition(cached.song, cached.delay, cached.missId);
       const offset = cached.status === 202 ? 0 : followerDelay + this.stagger;
       if (!signal.aborted) this.schedule(signal, cached.delay + offset);
       return;
@@ -135,6 +133,7 @@ class LiveChannel {
     this.log('python=start');
     const started = Date.now();
     let song: RadioTrack | null | undefined;
+    let missId: string | undefined;
     let retryAfter = 0;
     let offset = 0;
     try {
@@ -145,6 +144,7 @@ class LiveChannel {
       retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       if (response.status === 429 && !retryAfter) retryAfter = 30_000;
       if (response.status === 200) {
+        missId = response.headers.get('X-Recognition-Miss') ?? undefined;
         const data = await response.json();
         song = data === null ? null : track(this.station, data?.artist, data?.title) ?? undefined;
       } else {
@@ -157,7 +157,7 @@ class LiveChannel {
     if (signal.aborted) return;
     const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
     // Reconfirmations renew the display timeout even for identical text.
-    this.publishRecognition(song, Math.min(interval, delay));
+    this.publishRecognition(song, Math.min(interval, delay), missId);
     if (!signal.aborted) this.schedule(signal, delay + offset);
   }
 

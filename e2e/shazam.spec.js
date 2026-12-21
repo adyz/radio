@@ -24,13 +24,16 @@ const test = base.extend({
         if (line.startsWith('capture ')) captures.push(line.slice('capture '.length));
       });
 
-      // The radio supplies no metadata. Keep the actual Node -> Python HTTP
+      // Only Europa FM supplies metadata. Keep the actual Node -> Python HTTP
       // request, including the station, method, headers and cancellation.
       globalThis.fetch = (url, options) => {
         const target = new URL(url);
         if (target.origin === 'http://127.0.0.1:8765' && target.pathname === '/api/identify') {
           target.port = port;
           return fetch(target, options);
+        }
+        if (target.href === 'https://www.europafm.ro/track_info.json') {
+          return Promise.resolve(Response.json({ songs: [{ artist: 'Europa', track: 'De la post' }] }));
         }
         return Promise.resolve(new Response(null, { status: 503 }));
       };
@@ -79,6 +82,7 @@ async function listen(page, radio, station) {
   network.on('Network.eventSourceMessageReceived', ({ data }) => {
     const song = JSON.parse(data);
     if (song?.artist) events.push({ artist: song.artist, title: song.title });
+    if (song?.matched === false) events.push(song);
   });
   await page.route('https://**', route => route.request().resourceType() === 'media'
     ? route.fulfill({ contentType: 'audio/mpeg', body: audio })
@@ -88,12 +92,12 @@ async function listen(page, radio, station) {
   return events;
 }
 
-async function expectSong(page, station, song) {
+async function expectSong(page, station, song, sourceLabel = 'Piesă identificată cu Shazam') {
   const title = song ? station.name + ' | ' + song.artist + ' – ' + song.title : station.name;
   await expect(page).toHaveTitle(title, { timeout: 15_000 });
   await expect(page.locator('#trackArtist')).toHaveText(song?.artist ?? '');
   await expect(page.locator('#trackTitle')).toHaveText(song?.title ?? '');
-  const source = page.getByRole('img', { name: 'Piesă identificată cu Shazam' });
+  const source = page.getByRole('img', { name: sourceLabel });
   if (song) {
     await expect(source).toBeVisible();
     await expect(page.locator('#trackArtist')).toBeVisible();
@@ -155,19 +159,42 @@ test.describe('a second listener on a warm cache', () => {
   });
 });
 
-test('updates the song, clears a rejected or missing match and recovers on Pro-B', async ({ page, radio }) => {
+test('uses broadcaster metadata on Europa FM while only Pro-B needs Shazam', async ({ page, context, radio }) => {
+  const europa = catalog.find(station => station.id === 'europa-fm');
+  const feed = { artist: 'Europa', title: 'De la post' };
+  const match = { artist: 'DJ', title: 'Remix' };
+  const events = await listen(page, radio, europa);
+  await expectSong(page, europa, feed, 'Titlu transmis de post');
+  const second = await context.newPage();
+  await listen(second, radio, pro);
+  radio.reply(pro, match);
+  await expectSong(second, pro, match);
+  await expectSong(page, europa, feed, 'Titlu transmis de post');
+  expect(events).toEqual([feed]);
+  expect(radio.captures).toEqual([pro.id]);
+});
+
+test('accepts a tempo change and clears Pro-B only after two consecutive missed captures', async ({ page, radio }) => {
   const events = await listen(page, radio, pro);
   const first = { artist: 'Un artist', title: 'Piesă & remix' };
   const next = { artist: 'Alt artist', title: 'În direct' };
   radio.reply(pro, first);
   await expectSong(page, pro, first);
+  radio.reply(pro, null);
+  await expect.poll(() => events.length).toBe(2);
+  await expectSong(page, pro, first);
   radio.reply(pro, next, 0.02);
-  await expectSong(page, pro);
-  radio.reply(pro, next);
+  await expectSong(page, pro, next);
+  radio.reply(pro, null);
+  await expect.poll(() => events.length).toBe(4);
   await expectSong(page, pro, next);
   radio.reply(pro, null);
   await expectSong(page, pro);
-  expect(events).toEqual([first, next]);
+  radio.reply(pro, first);
+  await expectSong(page, pro, first);
+  const miss = { source: 'shazam', matched: false, missId: expect.any(String) };
+  expect(events).toEqual([first, miss, next, miss, miss, first]);
+  expect(events[3].missId).not.toBe(events[4].missId);
 });
 
 test('drops a late identification after switching stations', async ({ page, radio }) => {

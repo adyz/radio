@@ -5,7 +5,8 @@ import { recognizer, subscribeLive } from './liveTrack';
 const station = stations.find(item => item.id === 'radio-pro-b-romania')!;
 const song = { artist: 'Artist', title: 'Piesa' };
 const recognized = { ...song, source: 'shazam' };
-const noMatch = { source: 'shazam', matched: false };
+const noMatch = { source: 'shazam', matched: false, missId: 'capture-1' };
+const missHeaders = { 'X-Recognition-Miss': noMatch.missId };
 const cache = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('@vercel/functions', () => ({
   getCache(options: { namespace: string }) {
@@ -105,12 +106,12 @@ it('prioritizes radio data, aborts an in-flight lookup and ignores its late resp
   expect(identify.mock.calls[1][1].aborted).toBe(true);
 });
 
-it('clears only on a completed Pro-B miss and honours pending and cooldown responses', async () => {
+it('publishes only completed captures and honours pending and cooldown responses', async () => {
   const listener = vi.fn();
   const identify = vi.fn()
     .mockResolvedValueOnce(match())
     .mockResolvedValueOnce(new Response(null, { status: 202, headers: { 'Retry-After': '4' } }))
-    .mockResolvedValueOnce(Response.json(null))
+    .mockResolvedValueOnce(Response.json(null, { headers: missHeaders }))
     .mockResolvedValueOnce(new Response(null, { status: 502 }))
     .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '60' } }))
     .mockRejectedValueOnce(new Error('offline'))
@@ -189,7 +190,7 @@ it.each([
   const listener = vi.fn();
   const identify = vi.fn(async () => match());
   cache.get.mockResolvedValueOnce(null).mockImplementationOnce(async () =>
-    ({ status, until: Date.now() / 1000 + seconds, song: null }));
+    ({ status, until: Date.now() / 1000 + seconds, song: null, missId: noMatch.missId }));
   const stop = subscribeLive(station, listener, identify);
   await advance(13_000 + seconds * 1000);
   expect(cache.get).toHaveBeenCalledTimes(2);
@@ -261,7 +262,7 @@ it('distinguishes Pro-B matches from empty samples and cooldowns in existing log
   const headers = { 'X-Recognition-Cache': 'miss' };
   const identify = vi.fn()
     .mockResolvedValueOnce(Response.json({ ...song, privateField: 'do-not-log' }, { headers }))
-    .mockResolvedValueOnce(Response.json(null, { headers }))
+    .mockResolvedValueOnce(Response.json(null, { headers: { ...headers, ...missHeaders } }))
     .mockResolvedValueOnce(new Response(null, { status: 429, headers }));
   const listener = vi.fn();
   const stop = subscribeLive(station, listener, identify);
@@ -276,10 +277,10 @@ it('distinguishes Pro-B matches from empty samples and cooldowns in existing log
   expect(listener).toHaveBeenLastCalledWith(noMatch);
 });
 
-it('replays a completed Pro-B miss only until it expires, and publishes the very next match', async () => {
+it('replays the same miss ID to a late listener and publishes the very next match', async () => {
   const identify = vi.fn()
     .mockResolvedValueOnce(match())
-    .mockResolvedValueOnce(Response.json(null, { headers: { 'Retry-After': '4' } }))
+    .mockResolvedValueOnce(Response.json(null, { headers: { ...missHeaders, 'Retry-After': '4' } }))
     .mockResolvedValueOnce(Response.json({ ...song, title: 'Nouă' }));
   const first = vi.fn(), late = vi.fn();
   const a = subscribeLive(station, first, identify);
@@ -295,13 +296,20 @@ it('replays a completed Pro-B miss only until it expires, and publishes the very
   b();
 });
 
-it('does not change how other stations handle missed samples', async () => {
+it('also sends distinct missed captures on other stations until radio metadata returns', async () => {
   const other = stations.find(item => item.id === 'europa-fm')!;
-  const identify = vi.fn().mockResolvedValueOnce(match()).mockResolvedValueOnce(Response.json(null));
+  const identify = vi.fn().mockResolvedValueOnce(match())
+    .mockResolvedValueOnce(Response.json(null, { headers: missHeaders }))
+    .mockResolvedValueOnce(Response.json(null, { headers: { 'X-Recognition-Miss': 'capture-2' } }));
   const listener = vi.fn();
   const stop = subscribeLive(other, listener, identify);
-  await advance(13_000);
-  expect(identify).toHaveBeenCalledTimes(2);
-  expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 8000 });
+  await advance(28_000);
+  expect(listener.mock.calls).toEqual([
+    [{ ...recognized, validForMs: 8000 }], [noMatch], [{ ...noMatch, missId: 'capture-2' }],
+  ]);
+  radio.send(song);
+  await advance(30_000);
+  expect(listener).toHaveBeenLastCalledWith(song);
+  expect(identify).toHaveBeenCalledTimes(3);
   stop();
 });

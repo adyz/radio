@@ -105,24 +105,21 @@ trimite doar ID-ul postului la abonare și primește piesa prin SSE, inclusiv
   fereastră, serverul trimite piesa imediat unui nou ascultător pe aceeași
   instanță. La **reîncărcare și redare** în aceeași filă, playerul o poate
   restaura imediat din `sessionStorage`, fără să prelungească valabilitatea.
-- Pentru **toate posturile** care au nevoie de recunoaștere audio, Python aplică
-  [filtrul `max_skew` din ShazamIO](https://pypi.org/project/shazamio/0.9.0/)
-  înainte de a scrie în cache. O diferență de tempo sau frecvență mai mare
-  de **0,1%** față de înregistrarea de referință contează ca o captură fără
-  potrivire. Filtrul reduce identificările greșite, dar poate respinge și
-  o piesă redată la altă viteză sau tonalitate. Verificarea se face o singură
-  dată pe răspunsul Shazam, fără cereri suplimentare. Datele furnizate direct
-  de posturi și citirile din cache nu trec prin filtru.
-- Pe **Pro-B**, când Shazam termină analiza unui fragment fără să găsească
-  piesa (HTTP 200 cu `null`), serverul trimite `{"source":"shazam","matched":false}`.
-  Playerul retrage imediat titlul anterior din interfață, din filă, din comenzile
-  media și din cache-ul filei. Același lucru se întâmplă dacă rezultatul gol
-  provine din cache-ul regional.
-- O captură în curs (`202`), o eroare temporară sau o limitare (`429`) păstrează
-  ultima piesă cel mult **90 de secunde** de la ultima confirmare. Pe celelalte
-  posturi, aceeași regulă se aplică și unei capturi nerecunoscute. Un `null`
-  primit la reconectarea SSE sau din metadatele postului nu anulează o
-  identificare Shazam. Limita de afișare nu prelungește cache-ul.
+- Pe **toate posturile**, playerul afișează imediat o piesă identificată de
+  Shazam, inclusiv când diferă tempoul sau tonalitatea. Fiecare identificare
+  reia numărătoarea de la zero, chiar dacă reconfirmă aceeași piesă.
+- La prima captură fără potrivire, playerul păstrează ultima piesă recunoscută.
+  După **două capturi consecutive fără potrivire** (de obicei în jur de 30 de
+  secunde de la ultima identificare), șterge piesa din player, titlul filei,
+  comenzile media și cache-ul filei. Dacă postul transmite între timp un titlu,
+  acesta are prioritate.
+- O captură finalizată fără potrivire (HTTP 200 cu `null`) primește un ID unic.
+  Python îl salvează în cache și îl transmite prin `X-Recognition-Miss`.
+  Node trimite prin SSE `{"source":"shazam","matched":false,"missId":"…"}`.
+  La reconectare, același ID contează o singură dată în filă.
+- Metadatele goale, capturile în curs (`202`), erorile temporare și limitările
+  (`429`) lasă numărătoarea neschimbată. Titlul Shazam expiră oricum după
+  **90 de secunde** de la ultima confirmare. Afișarea nu prelungește cache-ul.
 
 [Funcția Python](api/identify.py) acceptă doar ID-uri din [catalog](src/stations.json).
 Citește aproximativ 12 secunde de MP3 sau AAC direct de la post și păstrează
@@ -179,7 +176,7 @@ Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
 
 La un răspuns `status=200`, câmpul `match` arată dacă există o piesă validă.
 Pentru Pro-B, `match=true` include în `track` artistul și titlul transmise prin
-SSE. Pentru orice post, `match=false` include și rezultatele respinse de filtru.
+SSE. Pentru orice post, `match=false` indică o captură fără piesă identificată.
 Compară ora și titlul cu `python=miss` pentru o captură nouă și cu `python=hit`
 sau `cache=hit` pentru un rezultat reutilizat. Jurnalul nu păstrează audio.
 
@@ -385,7 +382,7 @@ npm run test:e2e -- e2e/shazam.spec.js  # doar recunoașterea audio
 ```
 
 [Testele Shazam](e2e/shazam.spec.js) folosesc funcția Python de identificare,
-filtrul ShazamIO, serverul Node și conexiuni SSE reale. [Procesul de test](e2e/shazam_server.py)
+clientul ShazamIO, serverul Node și conexiuni SSE reale. [Procesul de test](e2e/shazam_server.py)
 simulează fragmentele audio, amprentele și răspunsurile serviciului extern.
 Cache-ul rămâne local. Testele nu trimit cereri la Shazam, Vercel sau posturi.
 
@@ -394,8 +391,10 @@ Cache-ul rămâne local. Testele nu trimit cereri la Shazam, Vercel sau posturi.
   titlul filei și comenzile media.
 - Când al doilea browser deschide Pro-B în cele 15 secunde de valabilitate,
   verificăm că primește aceeași piesă din cache fără o captură nouă.
-- Pe Pro-B verificăm retragerea titlului la o potrivire respinsă sau absentă,
-  apoi afișarea următoarei piese valide.
+- Cu Europa FM și Pro-B în paralel, Europa FM afișează piesa de la post și
+  numai Pro-B pornește recunoașterea audio.
+- Pe Pro-B verificăm afișarea imediată a unui remix cu tempo diferit, păstrarea
+  titlului la prima ratare, ștergerea după a doua și revenirea la următoarea piesă.
 - După schimbarea postului verificăm că un răspuns întârziat de la postul
   anterior nu înlocuiește piesa curentă.
 

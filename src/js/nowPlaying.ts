@@ -13,7 +13,7 @@ const artist = el('trackArtist');
 const trackSource = el('trackSource');
 const maxCacheMs = 15_000;
 const recognitionDisplayLimit = 90_000;
-let trackExpiry: number | undefined;
+let recognition: { expiry: number; firstMissId?: string } | undefined;
 let playingId: string | undefined;
 let events: EventSource | undefined;
 let timer: number | undefined;
@@ -79,24 +79,25 @@ function display(songTitle = '', songArtist = '', source: 'radio' | 'shazam' = '
   fitLines();
 }
 
-function clearExpiry() {
-  window.clearTimeout(trackExpiry);
-  trackExpiry = undefined;
+function clearRecognition() {
+  window.clearTimeout(recognition?.expiry);
+  recognition = undefined;
 }
 
 function showRecognition(song: RadioTrack) {
-  // SSE reconfirmations renew the deadline even if the text hasn't changed.
-  window.clearTimeout(trackExpiry);
-  trackExpiry = window.setTimeout(() => {
-    trackExpiry = undefined;
+  // Even a reconfirmation resets the miss count and renews the deadline.
+  clearRecognition();
+  const expiry = window.setTimeout(() => {
+    recognition = undefined;
     display();
   }, recognitionDisplayLimit);
+  recognition = { expiry };
   display(song.title, song.artist, 'shazam');
 }
 
 function showBroadcast(song: RadioTrack | null) {
-  if (!song && trackExpiry !== undefined) return;
-  clearExpiry();
+  if (!song && recognition) return;
+  clearRecognition();
   if (playingId && song) saveRecognition(playingId, null);
   display(song?.title, song?.artist);
 }
@@ -126,10 +127,12 @@ function listen(id: string) {
     } catch {
       return;
     }
-    // A bare null is only the broadcaster's empty metadata (also on SSE
-    // reconnect). Only an explicit Shazam miss invalidates a recognition.
     if (data?.source === 'shazam' && data.matched === false) {
-      clearExpiry();
+      // Only a second distinct capture can clear the song. SSE may replay the first.
+      if (!recognition || typeof data.missId !== 'string' || !data.missId) return;
+      recognition.firstMissId ??= data.missId;
+      if (recognition.firstMissId === data.missId) return;
+      clearRecognition();
       saveRecognition(id, null);
       return display();
     }
@@ -163,13 +166,13 @@ function sync() {
   events = undefined;
   const id = playingId;
   if (!id || !navigator.onLine) {
-    clearExpiry();
+    clearRecognition();
     return display();
   }
   // Prefer inline ICY. If it only contains branding, use the same SSE
   // fallback as other stations until the stream supplies a real title.
   if (streamSong) return showBroadcast(streamSong);
-  if (trackExpiry === undefined) {
+  if (!recognition) {
     const cached = getRecognition(stations[radioSelect.selectedIndex], maxCacheMs);
     if (cached) showRecognition(cached);
     else display();
@@ -184,7 +187,7 @@ export function updateNowPlaying(state: RadioState) {
   if (state === 'idle') retryStation = undefined;
   const id = state === 'playing' ? stations[radioSelect.selectedIndex].id : undefined;
   if (id === playingId) return;
-  clearExpiry();
+  clearRecognition();
   playingId = id;
   sync();
 }
