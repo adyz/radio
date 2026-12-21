@@ -369,15 +369,38 @@ Notă: dacă sumarul text afișează numere de linii lângă un fișier care are
 `server/nowPlaying.test.ts` simulează fluxuri fragmentate, schimbări de piesă,
 abonări simultane, revenirea de la sursa publică la ICY și anularea cererilor.
 
-### E2E tests — `e2e/radio.spec.js` (Playwright)
+### Teste E2E în Chromium (Playwright)
 
 Testează aplicația completă în Chromium real. Stream-urile radio sunt interceptate și servite local (`test-tone.mp3`, plus un playlist HLS mock cu segmente `.ts` reale pentru stația FIP — Chromium redă `.m3u8` nativ).
 
 Testele folosesc roluri accesibile (`getByRole`, helper-ul `ui()`) și verifică textul vizibil, titlul paginii și starea butoanelor. Titlul afișează doar text, iar faviconul rămâne static indiferent de starea playerului.
 
+Pentru suita completă instalează și dependențele Python 3.12+ în `.venv`,
+ca la [testarea locală](#testare-locală). Playwright pornește și oprește
+automat serverele de test.
+
 ```bash
-npm run test:e2e  # playwright test
+npm run test:e2e
+npm run test:e2e -- e2e/shazam.spec.js  # doar recunoașterea audio
 ```
+
+[Testele Shazam](e2e/shazam.spec.js) folosesc funcția Python de identificare,
+filtrul ShazamIO, serverul Node și conexiuni SSE reale. [Procesul de test](e2e/shazam_server.py)
+simulează fragmentele audio, amprentele și răspunsurile serviciului extern.
+Cache-ul rămâne local. Testele nu trimit cereri la Shazam, Vercel sau posturi.
+
+- Opt ascultători pe patru posturi primesc câte două piese, în ordine diferită.
+  Verificăm adresa audio, fiecare titlu din SSE, artistul și piesa din player, pictograma sursei,
+  titlul filei și comenzile media.
+- Când al doilea browser deschide Pro-B în cele 15 secunde de valabilitate,
+  verificăm că primește aceeași piesă din cache fără o captură nouă.
+- Pe Pro-B verificăm retragerea titlului la o potrivire respinsă sau absentă,
+  apoi afișarea următoarei piese valide.
+- După schimbarea postului verificăm că un răspuns întârziat de la postul
+  anterior nu înlocuiește piesa curentă.
+
+Rezultatele cunoscute verifică ce face aplicația cu răspunsul primit.
+Precizia recunoașterii unei piese reale se verifică separat.
 
 | Grup | Test | Ce verifică |
 |---|---|---|
