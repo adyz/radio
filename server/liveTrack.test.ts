@@ -7,8 +7,9 @@ const song = { artist: 'Artist', title: 'Piesa' };
 const recognized = { ...song, source: 'shazam' };
 const noMatch = { source: 'shazam', matched: false, missId: 'capture-1' };
 const missHeaders = { 'X-Recognition-Miss': noMatch.missId };
-const cache = vi.hoisted(() => ({ get: vi.fn() }));
+const cache = vi.hoisted(() => ({ get: vi.fn(), waitUntil: vi.fn() }));
 vi.mock('@vercel/functions', () => ({
+  waitUntil: cache.waitUntil,
   getCache(options: { namespace: string }) {
     if (options.namespace !== 'recognition-v1') throw new Error('Must match api/identify.py');
     return cache;
@@ -29,12 +30,15 @@ vi.mock('./nowPlaying.js', () => ({
 beforeEach(() => {
   vi.useFakeTimers();
   radio.stop.mockClear();
+  cache.waitUntil.mockClear();
   cache.get.mockReset().mockResolvedValue(null);
   vi.stubEnv('VERCEL', '');
   vi.spyOn(Math, 'random').mockReturnValue(0);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Idle channels retire at the original retry deadline, even without listeners.
+  await vi.runOnlyPendingTimersAsync();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -43,6 +47,71 @@ afterEach(() => {
 
 const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const match = () => Response.json(song, { headers: { 'Retry-After': '8' } });
+
+it('skips a new lookup on a short visit and instantly replays a warm regional match', async () => {
+  vi.stubEnv('VERCEL', '1');
+  const listener = vi.fn(), identify = vi.fn();
+  const stop = subscribeLive(station, listener, identify);
+  await advance(2000);
+  stop();
+  await advance(5000);
+  expect(identify).not.toHaveBeenCalled();
+  cache.get.mockResolvedValueOnce({
+    status: '200 OK', song, captureId: 'original', until: Date.now() / 1000 + 1,
+  });
+  const leave = subscribeLive(station, listener, identify);
+  await advance(0);
+  expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, captureId: 'original', validForMs: 1000 });
+  await advance(4999);
+  leave();
+  expect(identify).not.toHaveBeenCalled();
+});
+
+it('holds one active lookup across repeated departures and stops when the result expires', async () => {
+  vi.stubEnv('VERCEL', '1');
+  const original = vi.fn(), returning = vi.fn(), nextLookup = vi.fn();
+  let resolve!: (response: Response) => void;
+  const identify = vi.fn(() => new Promise<Response>(done => { resolve = done; }));
+  const first = subscribeLive(station, original, identify);
+  await advance(5000);
+  first();
+  await advance(2000);
+  const second = subscribeLive(station, returning, nextLookup);
+  await advance(6000);
+  second();
+  resolve(Response.json(song, { headers: { 'Retry-After': '8', 'X-Recognition-Id': 'one' } }));
+  await advance(2000);
+  expect(original).not.toHaveBeenCalled();
+  expect(returning).not.toHaveBeenCalled();
+  const third = subscribeLive(station, returning, nextLookup);
+  expect(returning).toHaveBeenCalledExactlyOnceWith({ ...recognized, captureId: 'one', validForMs: 6000 });
+  third();
+  await advance(60_000);
+  expect(cache.waitUntil).toHaveBeenCalledOnce();
+  expect(identify).toHaveBeenCalledOnce();
+  expect(nextLookup).not.toHaveBeenCalled();
+  expect(radio.stop).toHaveBeenCalledTimes(3);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('keeps a rate limit across a disconnect and resumes only at the original deadline', async () => {
+  const identify = vi.fn()
+    .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '60' } }))
+    .mockResolvedValueOnce(match());
+  const first = subscribeLive(station, vi.fn(), identify);
+  await advance(5000);
+  first();
+  await advance(2000);
+  const listener = vi.fn();
+  const stop = subscribeLive(station, listener, identify);
+  await advance(57_999);
+  expect(identify).toHaveBeenCalledOnce();
+  expect(listener).not.toHaveBeenCalled();
+  await advance(1);
+  expect(identify).toHaveBeenCalledTimes(2);
+  expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 8000 });
+  stop();
+});
 
 it('shares a single lookup per station, replays only the remaining cache time and stops on last close', async () => {
   const first = vi.fn(), second = vi.fn(), late = vi.fn();
@@ -103,7 +172,11 @@ it('prioritizes radio data, aborts an in-flight lookup and ignores its late resp
   radio.send(null);
   await advance(5000);
   stop();
-  expect(identify.mock.calls[1][1].aborted).toBe(true);
+  expect(identify.mock.calls[1][1].aborted).toBe(false);
+  resolve(match());
+  await advance(60_000);
+  expect(identify).toHaveBeenCalledTimes(2);
+  expect(listener).toHaveBeenLastCalledWith(null);
 });
 
 it('publishes only completed captures and honours pending and cooldown responses', async () => {
@@ -182,15 +255,15 @@ it('shares a pending Python capture and its result across eight listeners withou
   const identify = vi.fn(async () => match());
   const listeners = Array.from({ length: 8 }, () => vi.fn());
   const stops = listeners.map(listener => subscribeLive(station, listener, identify));
-  await advance(5000);
+  await advance(0);
   expect(cache.get).toHaveBeenCalledOnce();
   expect(cache.get).toHaveBeenCalledWith(station.id);
-  await advance(4000);
+  await advance(2000);
   expect(cache.get).toHaveBeenCalledTimes(2);
   for (const listener of listeners) {
-    expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 6000 });
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 13_000 });
   }
-  await advance(6000);
+  await advance(13_000);
   expect(identify).not.toHaveBeenCalled();
   await advance(1200);
   expect(identify).toHaveBeenCalledTimes(1);
@@ -212,11 +285,11 @@ it.each([
   vi.stubEnv('VERCEL', '1');
   const listener = vi.fn();
   const identify = vi.fn(async () => match());
-  cache.get.mockResolvedValueOnce(null).mockImplementationOnce(async () =>
+  cache.get.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockImplementationOnce(async () =>
     ({ status, until: Date.now() / 1000 + seconds, song: null, missId: noMatch.missId }));
   const stop = subscribeLive(station, listener, identify);
   await advance(13_000 + seconds * 1000);
-  expect(cache.get).toHaveBeenCalledTimes(2);
+  expect(cache.get).toHaveBeenCalledTimes(3);
   expect(identify).toHaveBeenCalledOnce();
   if (status === '200 OK') expect(listener).toHaveBeenLastCalledWith(noMatch);
   else expect(listener).toHaveBeenCalledOnce();
@@ -266,15 +339,16 @@ it('staggers a cold start and lets the capture owner renew after a Python cache 
   }));
   const stop = subscribeLive(station, listener, identify);
   await advance(5399);
-  expect(cache.get).not.toHaveBeenCalled();
+  expect(cache.get).toHaveBeenCalledOnce();
+  expect(identify).not.toHaveBeenCalled();
   await advance(1);
   expect(identify).toHaveBeenCalledOnce();
   expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 8000 });
   await advance(9599);
-  expect(cache.get).toHaveBeenCalledOnce();
+  expect(cache.get).toHaveBeenCalledTimes(2);
   cache.get.mockResolvedValueOnce({ status: '202 Accepted', until: Date.now() / 1000 + 26 });
   await advance(1);
-  expect(cache.get).toHaveBeenCalledTimes(2);
+  expect(cache.get).toHaveBeenCalledTimes(3);
   expect(identify).toHaveBeenCalledOnce();
   stop();
 });

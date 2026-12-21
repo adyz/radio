@@ -14,7 +14,7 @@ const test = base.extend({
     process.env.COJI_IDENTIFY_SECRET = randomBytes(32).toString('hex');
     const child = spawn(python, ['-m', 'e2e.shazam_server', String(interval)], { stdio: ['pipe', 'pipe', 'inherit'] });
     const output = createInterface({ input: child.stdout });
-    const captures = [];
+    const captures = [], lookups = [];
     const fetch = globalThis.fetch;
     let app;
     try {
@@ -32,6 +32,7 @@ const test = base.extend({
       globalThis.fetch = (url, options) => {
         const target = new URL(url);
         if (target.origin === 'http://127.0.0.1:8765' && target.pathname === '/api/identify') {
+          lookups.push(target.searchParams.get('station'));
           target.port = port;
           return fetch(target, options);
         }
@@ -46,7 +47,7 @@ const test = base.extend({
       });
       await app.listen();
       await use({
-        url: app.resolvedUrls.local[0], captures,
+        url: app.resolvedUrls.local[0], captures, lookups,
         reply(station, song, skew = 0) {
           const answer = song ? {
             matches: [{ timeskew: skew, frequencyskew: 0 }],
@@ -63,6 +64,9 @@ const test = base.extend({
     }
   },
 });
+
+// Keep external audio intercepted even when a service worker would take control.
+test.use({ serviceWorkers: 'block' });
 
 const catalog = JSON.parse(readFileSync('src/stations.json', 'utf8'));
 const stations = ['radio-pro-b-romania', 'vanilla-radio-deep', 'urban-fm', 'vanilla-radio-fresh']
@@ -89,7 +93,7 @@ async function listen(page, radio, station) {
     if (song?.artist) events.push({ artist: song.artist, title: song.title });
     if (song?.matched === false) events.push(song);
   });
-  await page.route('https://**', route => route.request().resourceType() === 'media'
+  await page.route(/^https:/, route => route.request().resourceType() === 'media'
     ? route.fulfill({ contentType: 'audio/mpeg', body: audio })
     : route.abort());
   await page.goto(radio.url);
@@ -119,7 +123,7 @@ async function expectSong(page, station, song, sourceLabel = 'Piesă identificat
 
 test('keeps eight listeners on four stations isolated across two rounds of Shazam replies', async ({ browser, radio }) => {
   test.setTimeout(60_000);
-  const pages = await Promise.all(Array.from({ length: 8 }, () => browser.newPage()));
+  const pages = await Promise.all(Array.from({ length: 8 }, () => browser.newPage({ serviceWorkers: 'block' })));
   try {
     const listeners = await Promise.all(pages.map(async (page, index) => {
       const station = stations[index % stations.length];
@@ -148,7 +152,7 @@ test.describe('a second listener on a warm cache', () => {
   test.use({ interval: 15 });
 
   test('replays the same song to a new browser without a second capture', async ({ browser, page, radio }) => {
-    const second = await browser.newPage();
+    const second = await browser.newPage({ serviceWorkers: 'block' });
     try {
       const song = { artist: 'Artist', title: 'Piesa din cache' };
       await listen(page, radio, pro);
@@ -162,6 +166,29 @@ test.describe('a second listener on a warm cache', () => {
       await second.close();
     }
   });
+});
+
+test.describe('returning during recognition', () => {
+  test.use({ interval: 15 });
+
+  for (const whileAway of [false, true]) {
+    test(`reuses Pro-B when the reply arrives ${whileAway ? 'on Vanilla' : 'after returning'}`, async ({ page, radio }) => {
+      const song = { artist: 'DJ', title: 'Un singur apel' };
+      await listen(page, radio, pro);
+      await expect.poll(() => radio.captures, { timeout: 12_000 }).toEqual([pro.id]);
+      await tune(page, vanilla);
+      if (whileAway) radio.reply(pro, song);
+      await page.waitForTimeout(2000);
+      await expectSong(page, vanilla);
+      await tune(page, pro);
+      if (!whileAway) radio.reply(pro, song);
+      // Do not wait out another five-second grace period.
+      await expect(page.locator('#trackTitle')).toHaveText(song.title, { timeout: 2000 });
+      await expectSong(page, pro, song);
+      expect(radio.lookups).toEqual([pro.id]);
+      expect(radio.captures).toEqual([pro.id]);
+    });
+  }
 });
 
 test('uses broadcaster metadata on Europa FM while only Pro-B needs Shazam', async ({ page, context, radio }) => {

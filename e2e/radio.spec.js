@@ -521,6 +521,84 @@ test.describe('Radio Player E2E', () => {
   const match = { title: 'Piesa mea', artist: 'Artist', source: 'shazam', validForMs: 8000 };
   const miss = missId => ({ source: 'shazam', matched: false, missId });
 
+  async function visitRadioRomania(page, c, awayMs = 2000) {
+    await c.prevButton.click();
+    await page.waitForFunction(() => window.sources.length === 2);
+    await expect(page).toHaveTitle('Radio România Muzical');
+    await page.evaluate(() => window.sources[1].send({ artist: 'Orchestra', title: 'Concert' }));
+    await expect(page).toHaveTitle('Radio România Muzical | Orchestra – Concert');
+    await page.clock.fastForward(awayMs);
+    await c.nextButton.click();
+    await page.waitForFunction(() => window.sources.length === 3);
+    // Nothing has arrived on the new Pro-B subscription yet.
+  }
+
+  test('restores Pro-B on a two-second switch even when the lookup cache has expired', async ({ page }) => {
+    const c = await startProB(page);
+    await send(page, { ...match, validForMs: 1000 });
+    await page.clock.fastForward(4000);
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea');
+    await visitRadioRomania(page, c);
+    await expect(page).toHaveTitle('Radio Pro-B România | Artist – Piesa mea', { timeout: 1000 });
+    await expect(page.getByRole('img', { name: 'Piesă identificată cu Shazam' })).toBeVisible();
+    await expectMediaInfo(page, 'Radio Pro-B România', 'Piesa mea – Artist');
+    await page.evaluate(() => window.sources[2].send(null));
+    await expect(page.locator('#trackTitle')).toHaveText(match.title);
+    await page.evaluate(() => window.sources[2].send({ artist: 'Alt artist', title: 'Piesa nouă' }));
+    await expect(page).toHaveTitle('Radio Pro-B România | Alt artist – Piesa nouă');
+  });
+
+  test('a quick return preserves the first missed capture and ignores its replay', async ({ page }) => {
+    const c = await startProB(page);
+    await send(page, match);
+    await page.clock.fastForward(15_000);
+    await send(page, miss('first'));
+    await visitRadioRomania(page, c);
+    const publish = data => page.evaluate(event => window.sources[2].send(event), data);
+    await publish(miss('first'));
+    await expect(page.locator('#trackTitle')).toHaveText(match.title);
+    await publish(miss('second'));
+    await expect(page).toHaveTitle('Radio Pro-B România');
+  });
+
+  test('a quick return does not restart the 90-second display timeout', async ({ page }) => {
+    const c = await startProB(page);
+    await send(page, match);
+    await page.clock.fastForward(80_000);
+    await visitRadioRomania(page, c);
+    await expect(page.locator('#trackTitle')).toHaveText(match.title);
+    await page.clock.fastForward(9000);
+    await expect(page).toHaveTitle('Radio Pro-B România');
+  });
+
+  test('a cached confirmation replayed on return does not restart the display timeout', async ({ page }) => {
+    const c = await startProB(page);
+    const first = { ...match, captureId: 'original' };
+    await send(page, first);
+    await page.clock.fastForward(4000);
+    await visitRadioRomania(page, c);
+    await page.evaluate(song => window.sources[2].send(song), { ...first, validForMs: 2000 });
+    await page.clock.fastForward(85_000);
+    await expect(page).toHaveTitle('Radio Pro-B România');
+  });
+
+  test('does not restore Pro-B after spending more than 15 seconds away', async ({ page }) => {
+    const c = await startProB(page);
+    await send(page, match);
+    await visitRadioRomania(page, c, 16_000);
+    await expect(page).toHaveTitle('Radio Pro-B România');
+    await expect(page.locator('#trackTitle')).toBeEmpty();
+  });
+
+  test('does not restore a recognition that expired during a quick switch', async ({ page }) => {
+    const c = await startProB(page);
+    await send(page, match);
+    await page.clock.fastForward(89_000);
+    await visitRadioRomania(page, c);
+    await expect(page).toHaveTitle('Radio Pro-B România');
+    await expect(page.locator('#trackTitle')).toBeEmpty();
+  });
+
   test('ignores both old subscriptions after switching from Pro-B to Vanilla and back', async ({ page }) => {
     const c = await startProB(page);
     await c.nextButton.click();

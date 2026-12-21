@@ -40,6 +40,7 @@ if __name__ == "__main__":
     # Exercise the real WSGI handler, per-station locks and ShazamIO client
     # with local substitutes for the external services.
     records = {}
+    identify.shared_redis = lambda: None
     identify.cache = Mock(get=records.get, set=lambda key, value, options: records.update({key: value}))
     identify.INTERVAL = int(sys.argv[1])
     identify.sample = sample

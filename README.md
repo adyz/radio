@@ -97,31 +97,43 @@ inclusiv între două schimbări de piesă.
 
 ### Identificare automată cu Shazam
 
-După **5 secunde fără artist și titlu** pe SSE, [serverul Node](server/liveTrack.ts)
-verifică întâi cache-ul regional. La prima verificare, fiecare instanță așteaptă
-în plus până la 0,8 secunde pentru a reduce cererile simultane pe un cache gol.
-Dacă e nevoie de identificare, serverul apelează funcția Python prin
-`POST /api/identify?station=…`. Browserul
-trimite doar ID-ul postului la abonare și primește piesa prin SSE, inclusiv
+La abonarea prin SSE, [serverul Node](server/liveTrack.ts) caută imediat
+rezultatul sau captura în curs pentru acel post, întâi local și apoi în
+cache-ul regional. Pentru o **captură nouă** așteaptă 5 secunde fără artist și
+titlu și, pe Vercel, încă până la 0,8 secunde pentru a decala instanțele.
+Verifică din nou cache-ul înainte să apeleze `POST /api/identify?station=…`.
+Browserul trimite doar ID-ul postului și primește piesa prin SSE, inclusiv
 în fundal. Nu încarcă audio și nu apelează periodic API-ul.
 
-- Serverul repetă identificarea la aproximativ **15 secunde** cât timp
-  lipsesc datele postului. Include durata capturii în interval, așteaptă
-  finalizarea verificării în curs și respectă pauza indicată de `Retry-After`.
-- Pe aceeași instanță Node, toți ascultătorii aceluiași post împart
-  verificarea. Ultima deconectare anulează următoarea verificare și oprește
-  așteptarea rezultatului. Python poate termina captura deja începută.
+- Pe aceeași instanță Node, toți ascultătorii unui post împart verificarea.
+  La ultima deconectare se închide sursa de metadate. O captură începută
+  se poate termina, fără să pornească alta în lipsa ascultătorilor. La revenire,
+  browserul redeschide SSE și primește rezultatul aceleiași capturi imediat
+  ce este disponibil, dacă e încă valabil. Pe Vercel, `waitUntil` lasă
+  cererea Python să se termine după închiderea conexiunii.
+- Intervalul obișnuit dintre începuturile capturilor este de **15 secunde**.
+  După două capturi consecutive cu aceeași piesă sau două fără potrivire,
+  intervalul poate crește până la **20 de secunde**. Asta reduce apelurile
+  cu până la 25% în perioade stabile, dar poate întârzia detectarea unei
+  schimbări cu până la 5 secunde. Un rezultat diferit readuce intervalul
+  la 15 secunde. Serverul așteaptă întotdeauna finalizarea capturii în curs.
 - Datele postului au prioritate. Când apar, serverul oprește identificarea.
   Playerul șterge potrivirea salvată și schimbă pictograma, chiar dacă piesa
   e aceeași. Un bloc ICY gol nu șterge o piesă recunoscută.
-- Evenimentul SSE pentru o potrivire conține `artist`, `title`,
+- Evenimentul SSE pentru o potrivire conține `artist`, `title`, `captureId`,
   `source: "shazam"` și `validForMs`, timpul rămas din cache. În această
   fereastră, serverul trimite piesa imediat unui nou ascultător pe aceeași
   instanță. La **reîncărcare și redare** în aceeași filă, playerul o poate
   restaura imediat din `sessionStorage`, fără să prelungească valabilitatea.
+- Dacă schimbi postul și **revii în 15 secunde**, playerul poate afișa din nou
+  piesa imediat ce pornește redarea, chiar dacă între timp a expirat cache-ul
+  serverului. Fila păstrează în memorie titlul fiecărui post, termenul inițial
+  de 90 de secunde și prima captură fără potrivire, dacă există. Revenirea
+  nu confirmă din nou piesa. Reîncărcarea paginii șterge această memorie.
 - Pe **toate posturile**, playerul afișează imediat o piesă identificată de
   Shazam, inclusiv când diferă tempoul sau tonalitatea. Fiecare identificare
-  reia numărătoarea de la zero, chiar dacă reconfirmă aceeași piesă.
+  nouă reia numărătoarea de la zero, chiar dacă reconfirmă aceeași piesă.
+  Retransmiterea aceluiași `captureId` la revenire păstrează termenul inițial.
 - La prima captură fără potrivire, playerul păstrează ultima piesă recunoscută.
   După **două capturi consecutive fără potrivire** (de obicei în jur de 30 de
   secunde de la ultima identificare), șterge piesa din player, titlul filei,
@@ -152,15 +164,17 @@ păstrează fragmentele audio.
 - Node trimite prin SSE o piesă încă valabilă. Respectă și un rezultat gol,
   o eroare temporară sau o pauză cerută de Shazam, fără o nouă invocare Python.
   Dacă înregistrarea lipsește, a expirat sau nu poate fi citită, apelează Python.
-- Fereastra de 15 secunde începe la pornirea capturii. Dacă durează mai mult,
-  rezultatul rămâne disponibil cel puțin o secundă. Instanțele care au
-  reutilizat rezultatul așteaptă între 1,2 și 2 secunde după expirare înainte
+- Rezultatul poate fi refolosit până la următoarea verificare, între 2 și
+  15 secunde de la finalizarea capturii. Python păstrează înregistrarea încă
+  15 secunde după termenul `until` doar pentru a compara următorul rezultat.
+  Instanțele care au reutilizat rezultatul așteaptă între 1,2 și 2 secunde după expirare înainte
   de următoarea citire, pentru ca prima instanță să poată începe noua captură.
   Acest interval nu prelungește valabilitatea piesei.
 - O captură în curs are un marcaj `202` timp de cel mult 26 de secunde.
-  Node recitește cache-ul după cel mult 4 secunde. În același proces Python,
-  capturile unui post se execută pe rând. Între procese, rezervarea nu e
-  atomică. Două instanțe pot porni capturi simultane pe un cache gol.
+  Node recitește cache-ul după cel mult 2 secunde. În același proces Python,
+  capturile unui post se execută pe rând. Între procese, Redis permite
+  rezervarea atomică a postului. Fără Redis, două instanțe pot încă porni
+  capturi simultane pe un cache regional gol.
 - `X-Recognition-Cache` indică `hit` sau `miss`, iar `Retry-After` indică
   timpul rămas până la următoarea verificare. La răspunsuri `429` consecutive,
   postul intră în pauză 30, apoi 60 și cel mult 120 de secunde. ShazamIO
@@ -174,6 +188,40 @@ păstrează fragmentele audio.
   Accesul poate fi limitat sau întrerupt. Vezi
   [termenii Apple, secțiunea F](https://www.apple.com/legal/internet-services/itunes/ro/terms.html).
 
+#### Redis comun pentru mai multe instanțe
+
+Pentru Vercel, conectează [Upstash for Redis](https://vercel.com/marketplace/upstash)
+la proiectul `radio` în regiunea funcției Python. Selectează planul **Free**,
+dezactivează upgrade-ul automat și alege explicit mediile în care să fie
+activ Redis. Fiecare mediu preia variabilele la următorul deploy.
+O conexiune configurată doar în Preview lasă producția în modul anterior.
+
+Clientul Python [redis](https://pypi.org/project/redis/) folosește prima
+variabilă disponibilă dintre `COJI_REDIS_URL`, `REDIS_URL` și `KV_URL`.
+Pe Vercel este necesar un URL Redis cu TLS (`rediss://`). Păstrează-l
+în variabilele serverului. Nu îl publica în cod, în jurnale sau în
+variabile cu prefixul `VITE_`. [Ghidul de găzduire](docs/hosting.md)
+descrie varianta cu Redis local.
+
+- Pe un cache gol, [Python](api/identify.py) folosește o singură cheie
+  `coji:recognition:v1:<mediu>:<post>`. Preview și Production folosesc chei
+  distincte. [SET NX GET](https://redis.io/docs/latest/commands/set/) rezervă
+  atomic o cheie liberă sau întoarce înregistrarea existentă. Celelalte
+  instanțe primesc starea capturii, titlul, ratarea sau pauza după o eroare.
+- Rezervarea expiră după 30 de secunde dacă procesul se oprește. Captura
+  are o limită de 23 de secunde. La final, `SET IFEQ` înlocuiește rezervarea
+  direct cu rezultatul doar dacă aparține încă acelui proces. Astfel, un
+  răspuns întârziat nu poate suprascrie o rezervare nouă. Dacă un proces se
+  oprește după contactarea Shazam, o captură ulterioară poate repeta apelul.
+- Dacă Redis e configurat și inaccesibil, Python răspunde cu `503` și indică
+  o reîncercare după 15 secunde. Nu pornește capturi independente. Redarea
+  audio și titlurile furnizate de post continuă să funcționeze.
+- O captură obișnuită folosește două comenzi Redis, plus câte o comandă
+  pentru fiecare încercare concurentă care trece de cache-urile locale.
+  Un post verificat permanent la 15 secunde consumă 345.600 de comenzi
+  pentru capturi în 30 de zile. Urmărește consumul cumulat al posturilor
+  și mediilor în raport cu [limita planului Free](https://upstash.com/docs/redis/overall/billing).
+
 #### Verificare în jurnalele Vercel
 
 În Runtime Logs, filtrează după `station=radio-pro-b-romania` pentru Pro-B.
@@ -185,7 +233,10 @@ Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
 | --- | --- |
 | `cache=hit` | Node a găsit rezultatul sau marcajul în cache și a evitat apelul Python. |
 | `python=start` | Node a inițiat o cerere de identificare. |
+| `recognition=resume` | Primul ascultător revenit pe această instanță a regăsit o captură în curs, un rezultat sau o pauză activă. |
 | `python=hit` sau `python=miss` | Python a reutilizat o înregistrare sau a inițiat o captură. |
+| `redis=hit` | Redis a returnat o rezervare sau un rezultat existent. |
+| `redis=published` | Procesul a publicat rezultatul identificării în Redis. |
 | `shazam=start` | Python a obținut fragmentul audio și a pornit recunoașterea. |
 
 La un răspuns `status=200`, câmpul `match` arată dacă există o piesă validă.
@@ -227,6 +278,15 @@ folosesc propriile secrete temporare.
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m unittest discover -s server
+```
+
+Pentru a include testele de concurență, pornește un Redis 8.4 sau mai nou
+dedicat testelor pe interfața locală și indică portul lui. GitHub Actions
+pornește propriul serviciu Redis. Cinci procese Python folosesc cache-uri
+izolate și aceeași cheie Redis, cu un răspuns Shazam simulat.
+
+```sh
+COJI_TEST_REDIS_PORT=6379 .venv/bin/python -m unittest discover -s server
 ```
 
 Pentru identificări reale în dezvoltare pornește ambele procese din același
@@ -436,6 +496,9 @@ Cache-ul rămâne local. Testele nu trimit cereri la Shazam, Vercel sau posturi.
   titlul filei și comenzile media.
 - Când al doilea browser deschide Pro-B în cele 15 secunde de valabilitate,
   verificăm că primește aceeași piesă din cache fără o captură nouă.
+- La trecerea de pe Pro-B pe Vanilla timp de două secunde și înapoi,
+  verificăm un singur apel Python și o singură identificare, atât când
+  răspunsul sosește pe Vanilla, cât și când sosește după revenire.
 - Cu Europa FM și Pro-B în paralel, Europa FM afișează piesa de la post și
   numai Pro-B pornește recunoașterea audio.
 - Pe Pro-B verificăm afișarea imediată a unui remix cu tempo diferit, păstrarea

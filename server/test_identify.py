@@ -26,6 +26,7 @@ def request(method="POST", query="station=radio-pro-b-romania", headers=None,
 class Identify(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, COJI_IDENTIFY_SECRET=TEST_SECRET))
+        self.enterContext(patch.object(api, "shared_redis", return_value=None))
         api.recent.clear()
         # Isolate tests from the runtime cache even with Vercel credentials present.
         self.shared = {}
@@ -161,7 +162,7 @@ class Identify(unittest.TestCase):
             self.shared[station] = {"owner": "worker", "until": api.time.time() + 25, "status": "202 Accepted"}
             self.assertEqual(request(headers=headers), (202, None))
             self.assertNotIn("X-Recognition-Miss", headers)
-            self.assertEqual(headers["Retry-After"], "4")
+            self.assertEqual(headers["Retry-After"], "2")
             song = {"title": "B", "artist": "A"}
             self.shared[station] = {"status": "200 OK", "song": song, "until": api.time.time() + 7}
             self.assertEqual(request(headers=headers), (200, song))
@@ -169,6 +170,45 @@ class Identify(unittest.TestCase):
             self.assertEqual(headers["X-Recognition-Cache"], "hit")
             self.assertEqual(headers["Retry-After"], "7")
             identify.assert_not_called()
+
+    def test_paces_real_captures_across_workers_and_speeds_up_on_change(self):
+        song = {"artist": "Artist", "title": "Prima"}
+        new = {**song, "title": "A doua"}
+        now = 1000
+
+        async def sample(station):
+            nonlocal now
+            now += 10
+            return next(results)
+
+        # A cache hit must not count as another confirmation or another miss.
+        results = iter([song, song, new, None, None, new])
+        seen = set()
+        with patch.object(api.time, "time", side_effect=lambda: now), \
+                patch.object(api, "identify", side_effect=sample) as identify:
+            for index, cadence in enumerate([15, 20, 15, 15, 20, 15], start=1):
+                start = now
+                first, replay = {}, {}
+                status, result = request(headers=first)
+                self.assertEqual(status, 200)
+                self.assertEqual(int(first["Retry-After"]), cadence - 10)
+                key = "X-Recognition-Id" if result else "X-Recognition-Miss"
+                self.assertNotIn(first[key], seen)
+                seen.add(first[key])
+                api.recent.clear()
+                now = start + cadence - 1
+                self.assertEqual(request(headers=replay), (status, result))
+                self.assertEqual(replay[key], first[key])
+                self.assertEqual(replay["Retry-After"], "1")
+                self.assertEqual(identify.await_count, index)
+                now += 1
+
+    def test_adaptive_cadence_bounds_freshness_and_forgets_a_long_gap(self):
+        song = {"artist": "Artist", "title": "Piesa"}
+        previous = {"status": "200 OK", "song": song, "until": 100}
+        self.assertEqual(api.next_lookup(previous, song, 100, 101), 116)
+        self.assertEqual(api.next_lookup(previous, song, 100, 122), 124)
+        self.assertEqual(api.next_lookup(previous, song, 150, 160), 165)
 
     def test_concurrent_claim_does_not_start_a_second_recognition(self):
         other = {"owner": "other", "status": "202 Accepted", "until": api.time.time() + 25}

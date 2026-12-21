@@ -43,14 +43,14 @@ it('keeps the SSE connection alive and ends before the Vercel timeout', async ()
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it('keeps reversed Python responses on their own SSE streams and drops a late result after reconnect', async () => {
+it('keeps reversed Python responses on their own SSE streams and reuses an in-flight lookup on reconnect', async () => {
   vi.useFakeTimers();
   vi.stubEnv('VERCEL', '');
   const pending = new Map<string, (title: string) => void>();
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     const { pathname, searchParams } = new URL(url);
     if (pathname !== '/api/identify') return new Response(null, { status: 503 });
-    // Let even aborted requests complete, in the order chosen by the test.
+    // Let requests complete in the order chosen by the test.
     return new Promise<Response>(resolve => pending.set(searchParams.get('station')!,
       title => resolve(Response.json({ artist: 'Artist', title }))));
   }));
@@ -70,19 +70,21 @@ it('keeps reversed Python responses on their own SSE streams and drops a late re
   await b.done;
 
   await vi.advanceTimersByTimeAsync(15_000);
-  const late = pending.get(pro)!;
+  const inFlight = pending.get(pro)!;
   a.response.emit('close');
   await a.done;
+  await vi.advanceTimersByTimeAsync(2000);
   const next = open(undefined, pro);
-  await vi.advanceTimersByTimeAsync(5000);
-  pending.get(pro)!('Next');
-  await vi.advanceTimersByTimeAsync(0);
-  late('Old');
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(pending.get(pro)).toBe(inFlight);
+  inFlight('Next');
   await vi.advanceTimersByTimeAsync(0);
   expect(titles(next)).toEqual(['Next']);
   expect(titles(a)).toEqual(['Pro-B']);
   next.response.emit('close');
   await next.done;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('cancels the upstream on disconnect and drops heartbeat and renewal timers', async () => {
