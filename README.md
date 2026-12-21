@@ -518,4 +518,12 @@ npm run build     # build → dist/
 
 GitHub Actions rulează pe pull request-uri și pe push în `main`. Workflow-ul verifică testele Python, testele Vitest cu coverage, build-ul și testele e2e în Chromium.
 
-La final, job-ul scrie un summary cu statusul fiecărui pas: câte unit/e2e tests au trecut, coverage-ul Vitest și detalii despre testele care au picat. Pe pull request-uri, același summary este postat și actualizat ca un comentariu sticky, similar cu mesajul Vercel. Fișierele generate pentru summary (`reports/`) și raportul local de coverage (`coverage/`) sunt artefacte temporare și sunt ignorate de git.
+Joburile `recognition` și `test` au doar permisiune de citire. Rezumatul
+din Actions include rezultatele testelor, acoperirea Vitest și detaliile
+erorilor. Fișierele din `reports/` și `coverage/` rămân locale.
+
+Pentru PR-urile din acest repository, jobul separat `comment` primește
+rezumatul și actualizează comentariul GitHub Actions chiar dacă testele au
+eșuat. Are doar permisiunea `pull-requests: write` și rulează fără checkout.
+Pentru PR-urile din fork-uri sau deschise de Dependabot, rezumatul rămâne
+în Actions.

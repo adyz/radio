@@ -312,6 +312,11 @@ function writeSummary(text) {
 }
 
 function writeCommentSummary(text) {
+  const body = `${commentMarker}\n${text}\n`;
   fs.mkdirSync(reportsDir, { recursive: true });
-  fs.writeFileSync(summaryFile, `${commentMarker}\n${text}\n`);
+  fs.writeFileSync(summaryFile, body);
+  if (process.env.GITHUB_OUTPUT) {
+    // Keep multiline logs in one output. The comment job reads it as data.
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `comment=${JSON.stringify(body)}\n`);
+  }
 }
