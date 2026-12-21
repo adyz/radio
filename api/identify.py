@@ -9,6 +9,7 @@ import secrets
 import ssl
 import threading
 import time
+from functools import lru_cache
 from math import ceil
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -16,6 +17,9 @@ from uuid import uuid4
 
 import aiohttp
 from aiohttp_retry import ExponentialRetry
+from redis import Redis, RedisError
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from shazamio import Shazam
 from shazamio.client import HTTPClient
 from shazamio.exceptions import RateLimited
@@ -81,14 +85,61 @@ async def identify(station):
         return {"artist": artist.strip(), "title": title.strip()}
 
 
-# One lock per station on this worker. Other workers in the same Vercel
-# region share the result and a short-lived marker while capture is running.
+# Per-process locks and the regional cache avoid unnecessary Redis trips.
+# When configured, Redis serializes captures across workers and regions.
 locks = {station: threading.Lock() for station in streams}
 cache = get_cache(namespace="recognition-v1")
 recent = {}  # One record per station, also used if the regional cache is unavailable.
 INTERVAL = 15
 REPEAT_INTERVAL = 20
 PENDING_POLL = 2
+LEASE_SECONDS = 30  # Longer than the 23s capture, bounded by the function timeout.
+
+
+@lru_cache(maxsize=1)
+def shared_redis():
+    url = os.getenv("COJI_REDIS_URL") or os.getenv("REDIS_URL") or os.getenv("KV_URL")
+    if not url:
+        return None
+    if os.getenv("VERCEL") and not url.startswith("rediss://"):
+        raise ValueError("Redis requires TLS on Vercel")
+    # Never retry an ambiguous write. The next subscriber will see the
+    # reservation or the completed result if the response was lost.
+    return Redis.from_url(url, decode_responses=True, protocol=2, socket_connect_timeout=1.5,
+                          socket_timeout=1.5, retry=Retry(NoBackoff(), 0))
+
+
+def redis_key(station):
+    environment = os.getenv("VERCEL_ENV") or "local"
+    return f"coji:recognition:v1:{environment}:{station}"
+
+
+def reserve(client, key, pending):
+    # NX + GET is one atomic command. None means this worker created the
+    # lease. Otherwise the value is another lease or a completed capture.
+    existing = client.set(key, pending, nx=True, get=True, ex=LEASE_SECONDS)
+    if existing is None:
+        return
+    entry = json.loads(existing)
+    if entry["until"] <= time.time():
+        # A key may live a little longer than the application deadline.
+        return {"status": "202 Accepted", "until": time.time() + PENDING_POLL}
+    return entry
+
+
+def publish_if_owner(client, key, pending, result):
+    # Replace the lease directly. There is no gap between unlocking and
+    # publishing, and a late worker cannot overwrite its successor.
+    remaining = max(1, ceil((result["until"] - time.time()) * 1000))
+    return client.execute_command("SET", key, json.dumps(result), "IFEQ", pending, "PX", remaining)
+
+
+def redis_unavailable(station, error):
+    # A configured coordinator must never silently become a local-only lock.
+    logging.warning("Redis unavailable for %s (%s)", station, type(error).__name__)
+    result = {"status": "503 Service Unavailable", "until": time.time() + INTERVAL}
+    recent[station] = result
+    return result, "unavailable"
 
 
 def next_lookup(previous, song, started, finished):
@@ -112,15 +163,30 @@ def lookup(station):
         if previous.get("until", 0) > started:
             return previous, "hit"
 
-        # Runtime Cache has no atomic set-if-absent. Recheck ownership to
-        # reduce duplicate work if two cold workers observed a miss together.
         owner = uuid4().hex
         pending = {"until": started + 26, "owner": owner, "status": "202 Accepted"}
+        try:
+            client = shared_redis()
+            if client is not None:
+                key, lease = redis_key(station), json.dumps(pending)
+                existing = reserve(client, key, lease)
+                if existing is not None:
+                    print(f"radio station={station} redis=hit status={existing['status'][:3]}", flush=True)
+                    # The owner updates its regional marker. A follower must
+                    # not replace a just-published result with a stale 202.
+                    if existing["status"] != "202 Accepted":
+                        recent[station] = existing
+                    return existing, "hit"
+        except (RedisError, ValueError, TypeError, KeyError, OSError) as error:
+            return redis_unavailable(station, error)
+
         cache.set(station, pending, {"ttl": 26})
-        time.sleep(0.1)
-        current = cache.get(station)
-        if current and current.get("owner") != owner and current["until"] > started:
-            return current, "hit"
+        if client is None:
+            # Best effort only for installations without a Redis server.
+            time.sleep(0.1)
+            current = cache.get(station)
+            if current and current.get("owner") != owner and current["until"] > started:
+                return current, "hit"
 
         try:
             song = asyncio.run(identify(station))
@@ -133,6 +199,14 @@ def lookup(station):
         except Exception as error:
             logging.warning("Identification failed for %s (%s)", station, type(error).__name__)
             result = {"status": "502 Bad Gateway", "until": time.time() + INTERVAL}
+
+        if client is not None:
+            try:
+                if not publish_if_owner(client, key, lease, result):
+                    return {"status": "202 Accepted", "until": time.time() + PENDING_POLL}, "hit"
+            except (RedisError, OSError) as error:
+                return redis_unavailable(station, error)
+            print(f"radio station={station} redis=published", flush=True)
 
         # A later worker needs the previous outcome to adjust the cadence.
         # Only 'until' determines whether the result can still be served.

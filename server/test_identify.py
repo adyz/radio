@@ -26,6 +26,7 @@ def request(method="POST", query="station=radio-pro-b-romania", headers=None,
 class Identify(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, COJI_IDENTIFY_SECRET=TEST_SECRET))
+        self.enterContext(patch.object(api, "shared_redis", return_value=None))
         api.recent.clear()
         # Isolate tests from the runtime cache even with Vercel credentials present.
         self.shared = {}

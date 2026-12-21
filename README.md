@@ -167,14 +167,14 @@ păstrează fragmentele audio.
 - Rezultatul poate fi refolosit până la următoarea verificare, între 2 și
   15 secunde de la finalizarea capturii. Python păstrează înregistrarea încă
   15 secunde după termenul `until` doar pentru a compara următorul rezultat.
-  Instanțele care au
-  reutilizat rezultatul așteaptă între 1,2 și 2 secunde după expirare înainte
+  Instanțele care au reutilizat rezultatul așteaptă între 1,2 și 2 secunde după expirare înainte
   de următoarea citire, pentru ca prima instanță să poată începe noua captură.
   Acest interval nu prelungește valabilitatea piesei.
 - O captură în curs are un marcaj `202` timp de cel mult 26 de secunde.
   Node recitește cache-ul după cel mult 2 secunde. În același proces Python,
-  capturile unui post se execută pe rând. Între procese, rezervarea nu e
-  atomică. Două instanțe pot porni capturi simultane pe un cache gol.
+  capturile unui post se execută pe rând. Între procese, Redis permite
+  rezervarea atomică a postului. Fără Redis, două instanțe pot încă porni
+  capturi simultane pe un cache regional gol.
 - `X-Recognition-Cache` indică `hit` sau `miss`, iar `Retry-After` indică
   timpul rămas până la următoarea verificare. La răspunsuri `429` consecutive,
   postul intră în pauză 30, apoi 60 și cel mult 120 de secunde. ShazamIO
@@ -187,6 +187,40 @@ păstrează fragmentele audio.
   fiecare proces. ShazamIO este un client neoficial, fără cheie API.
   Accesul poate fi limitat sau întrerupt. Vezi
   [termenii Apple, secțiunea F](https://www.apple.com/legal/internet-services/itunes/ro/terms.html).
+
+#### Redis comun pentru mai multe instanțe
+
+Pentru Vercel, conectează [Upstash for Redis](https://vercel.com/marketplace/upstash)
+la proiectul `radio` în regiunea funcției Python. Selectează planul **Free**,
+dezactivează upgrade-ul automat și alege explicit mediile în care să fie
+activ Redis. Fiecare mediu preia variabilele la următorul deploy.
+O conexiune configurată doar în Preview lasă producția în modul anterior.
+
+Clientul Python [redis](https://pypi.org/project/redis/) folosește prima
+variabilă disponibilă dintre `COJI_REDIS_URL`, `REDIS_URL` și `KV_URL`.
+Pe Vercel este necesar un URL Redis cu TLS (`rediss://`). Păstrează-l
+în variabilele serverului. Nu îl publica în cod, în jurnale sau în
+variabile cu prefixul `VITE_`. [Ghidul de găzduire](docs/hosting.md)
+descrie varianta cu Redis local.
+
+- Pe un cache gol, [Python](api/identify.py) folosește o singură cheie
+  `coji:recognition:v1:<mediu>:<post>`. Preview și Production folosesc chei
+  distincte. [SET NX GET](https://redis.io/docs/latest/commands/set/) rezervă
+  atomic o cheie liberă sau întoarce înregistrarea existentă. Celelalte
+  instanțe primesc starea capturii, titlul, ratarea sau pauza după o eroare.
+- Rezervarea expiră după 30 de secunde dacă procesul se oprește. Captura
+  are o limită de 23 de secunde. La final, `SET IFEQ` înlocuiește rezervarea
+  direct cu rezultatul doar dacă aparține încă acelui proces. Astfel, un
+  răspuns întârziat nu poate suprascrie o rezervare nouă. Dacă un proces se
+  oprește după contactarea Shazam, o captură ulterioară poate repeta apelul.
+- Dacă Redis e configurat și inaccesibil, Python răspunde cu `503` și indică
+  o reîncercare după 15 secunde. Nu pornește capturi independente. Redarea
+  audio și titlurile furnizate de post continuă să funcționeze.
+- O captură obișnuită folosește două comenzi Redis, plus câte o comandă
+  pentru fiecare încercare concurentă care trece de cache-urile locale.
+  Un post verificat permanent la 15 secunde consumă 345.600 de comenzi
+  pentru capturi în 30 de zile. Urmărește consumul cumulat al posturilor
+  și mediilor în raport cu [limita planului Free](https://upstash.com/docs/redis/overall/billing).
 
 #### Verificare în jurnalele Vercel
 
@@ -201,6 +235,8 @@ Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
 | `python=start` | Node a inițiat o cerere de identificare. |
 | `recognition=resume` | Primul ascultător revenit pe această instanță a regăsit o captură în curs, un rezultat sau o pauză activă. |
 | `python=hit` sau `python=miss` | Python a reutilizat o înregistrare sau a inițiat o captură. |
+| `redis=hit` | Redis a returnat o rezervare sau un rezultat existent. |
+| `redis=published` | Procesul a publicat rezultatul identificării în Redis. |
 | `shazam=start` | Python a obținut fragmentul audio și a pornit recunoașterea. |
 
 La un răspuns `status=200`, câmpul `match` arată dacă există o piesă validă.
@@ -242,6 +278,15 @@ folosesc propriile secrete temporare.
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m unittest discover -s server
+```
+
+Pentru a include testele de concurență, pornește un Redis 8.4 sau mai nou
+dedicat testelor pe interfața locală și indică portul lui. GitHub Actions
+pornește propriul serviciu Redis. Cinci procese Python folosesc cache-uri
+izolate și aceeași cheie Redis, cu un răspuns Shazam simulat.
+
+```sh
+COJI_TEST_REDIS_PORT=6379 .venv/bin/python -m unittest discover -s server
 ```
 
 Pentru identificări reale în dezvoltare pornește ambele procese din același

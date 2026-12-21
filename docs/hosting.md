@@ -142,6 +142,26 @@ din internet. Nu publica o rută pentru `/api/identify`.
 sare peste cache-ul regional, iar Python folosește memorie locală.
 Păstrează pachetele `@vercel/functions` și `vercel-cache` cât timp codul le
 importă. Nu ai nevoie de un cont Vercel pentru acest mod de rulare.
-Firele aceluiași proces Python folosesc același cache. La mai multe procese
-sau replici pot apărea capturi duplicate. Pentru a le evita, folosește un
-cache comun cu rezervare atomică pe post înainte să scalezi.
+Firele aceluiași proces Python folosesc același cache. Pentru mai multe
+procese sau replici, conectează-le la același Redis 8.4 sau mai nou. Poți
+folosi un Redis propriu, fără cont Upstash. Pachetul Python `redis` este
+clientul. Serverul Redis trebuie pornit separat.
+
+Pe o singură gazdă de test poți porni Redis într-un terminal dedicat.
+
+```sh
+redis-server --bind 127.0.0.1 --port 6379 --save "" --appendonly no
+```
+
+În terminalul din care pornești procesele Python configurează conexiunea
+înainte de lansarea acestora.
+
+```sh
+export COJI_REDIS_URL=redis://127.0.0.1:6379/0
+```
+
+Pe gazde diferite, folosește un singur server Redis accesibil printr-o
+rețea privată, autentificare și TLS (`rediss://`). Păstrează conexiunea în
+managerul de secrete al gazdei. Separă bazele pentru test și producție.
+Pentru o mutare poți porni cu o bază goală. Rezervările și rezultatele
+se refac automat și expiră. Nu e nevoie să imporți date din Upstash.
