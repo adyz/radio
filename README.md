@@ -146,9 +146,27 @@ Browserul trimite doar ID-ul postului și primește piesa prin SSE, inclusiv
   (`429`) lasă numărătoarea neschimbată. Titlul Shazam expiră oricum după
   **90 de secunde** de la ultima confirmare. Afișarea nu prelungește cache-ul.
 
+#### Captura audio în paralel cu metadatele
+
+Pentru fluxurile ICY compatibile, Node păstrează în memorie ultimele
+aproximativ 12 secunde de audio din conexiunea deja deschisă pentru metadate.
+[Bufferul circular](server/streamAudio.ts) este comun ascultătorilor unui post
+pe aceeași instanță. Parserul elimină blocurile ICY. Bufferul acceptă MP3 și
+AAC cu `icy-br` de 32–320 kbit/s și ocupă cel mult 480.000 de octeți.
+
+Colectarea începe în timpul celor 5 s de așteptare. Dacă ultimul ascultător
+pleacă înainte să înceapă recunoașterea, Node eliberează bufferul. Un titlu
+valid de la post anulează așteptarea. Când e timpul unei identificări, Node
+trimite o copie a fragmentului complet către Python prin POST autentificat.
+Dacă încă se umple, Node mai așteaptă cel mult 8 s. Reconectarea sau o
+pauză de peste 3 s între blocurile audio întrerupe continuitatea fragmentului.
+La verificările următoare, un buffer plin poate fi folosit imediat.
+
 [Funcția Python](api/identify.py) acceptă doar ID-uri din [catalog](src/stations.json).
-Citește aproximativ 12 secunde de MP3 sau AAC direct de la post și păstrează
-doar cadrele AAC complete. Pentru FIP, redarea rămâne pe HLS, iar identificarea
+Verifică secretul, tipul și lungimea fragmentului, păstrează doar cadrele AAC
+complete și aplică aceleași reguli de cache și rezervare Redis. Dacă Node
+nu are un fragment utilizabil, Python citește în continuare audio direct de
+la post. Pentru FIP, redarea rămâne pe HLS, iar identificarea
 folosește [fluxul MP3 al aceluiași post](https://developers.radiofrance.fr/doc/tutorial-by-example/list-brands).
 [ShazamIO](https://github.com/shazamio/ShazamIO) calculează amprenta audio
 și o trimite către Shazam. Playerul nu folosește microfonul. Cache-ul nu
@@ -246,6 +264,7 @@ Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
 | `python=hit` sau `python=miss` | Python a reutilizat o înregistrare sau a inițiat o captură. |
 | `redis=hit` | Redis a returnat o rezervare sau un rezultat existent. |
 | `redis=published` | Procesul a publicat rezultatul identificării în Redis. |
+| `sample=buffer` sau `sample=direct` | Python folosește fragmentul primit de la Node sau citește fluxul direct. |
 | `shazam=start` | Python a obținut fragmentul audio și a pornit recunoașterea. |
 | `next_in`, `floor`, `accepted` | Secundele până la următoarea captură, intervalul minim impus după o limitare și câte răspunsuri acceptate s-au acumulat la acest prag. |
 
@@ -501,6 +520,8 @@ clientul ShazamIO, serverul Node și conexiuni SSE reale. [Procesul de test](e2e
 simulează fragmentele audio, amprentele și răspunsurile serviciului extern.
 Cache-ul rămâne local. Testele nu trimit cereri la Shazam, Vercel sau posturi.
 
+- Un flux ICY simulat verifică transferul exact al celor 12 s de audio din
+  bufferul Node până la calculul amprentei în Python și afișarea în browser.
 - Opt ascultători pe patru posturi primesc câte două piese, în ordine diferită.
   Verificăm adresa audio, fiecare titlu din SSE, artistul și piesa din player, pictograma sursei,
   titlul filei și comenzile media.

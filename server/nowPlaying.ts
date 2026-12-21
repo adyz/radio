@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { icyParser } from '../src/js/icy.js';
 import { parseStreamTitle, type RadioTrack, type Station } from '../src/js/radioTrack.js';
 import { feeds, parseFeed } from './radioTrack.js';
+import { streamFormat, type StreamAudio } from './streamAudio.js';
 
 type Listener = (song: RadioTrack | null) => void;
 
@@ -44,7 +45,8 @@ async function followFeed(station: Station, signal: AbortSignal, publish: Listen
   }
 }
 
-async function followStream(station: Station, signal: AbortSignal, onTitle: Listener) {
+async function followStream(station: Station, channel: Channel, onTitle: Listener) {
+  const { signal } = channel.controller;
   const controller = new AbortController();
   let timeout = setTimeout(() => controller.abort(), 4000);
   try {
@@ -56,6 +58,8 @@ async function followStream(station: Station, signal: AbortSignal, onTitle: List
     const interval = Number(response.headers.get('icy-metaint'));
     if (response.status !== 200 || !response.body || !Number.isInteger(interval) ||
         interval <= 0 || interval > 65536) return;
+    const format = streamFormat(response.headers);
+    const audio = format ? (part: Uint8Array) => channel.audio?.write(format, part) : undefined;
     const reader = response.body.getReader();
     let first = true;
     const parse = icyParser(interval, title => {
@@ -67,17 +71,19 @@ async function followStream(station: Station, signal: AbortSignal, onTitle: List
     while (!signal.aborted) {
       const { done, value } = await reader.read();
       if (done) break;
-      parse(value);
+      parse(value, audio);
     }
   } catch {
     // A disconnected or silent metadata stream is retried independently of playback.
   } finally {
+    channel.audio?.reset();
     clearTimeout(timeout);
     controller.abort();
   }
 }
 
-async function monitor(station: Station, signal: AbortSignal, publish: Listener) {
+async function monitor(station: Station, channel: Channel, publish: Listener) {
+  const { signal } = channel.controller;
   if (feedOnly.has(station.id)) return followFeed(station, signal, publish);
   let fallback: AbortController | undefined;
   function onTitle(song: RadioTrack | null) {
@@ -92,7 +98,7 @@ async function monitor(station: Station, signal: AbortSignal, publish: Listener)
     }
   }
   while (!signal.aborted) {
-    await followStream(station, signal, onTitle);
+    await followStream(station, channel, onTitle);
     if (signal.aborted) break;
     onTitle(null);
     await sleep(10_000, undefined, { signal }).catch(() => {});
@@ -101,6 +107,7 @@ async function monitor(station: Station, signal: AbortSignal, publish: Listener)
 
 type Channel = {
   controller: AbortController;
+  audio?: StreamAudio;
   listeners: Set<Listener>;
   song?: RadioTrack | null;
 };
@@ -109,22 +116,27 @@ type Channel = {
 // upstream connection per station, and stop it as soon as the last one leaves.
 const channels = new Map<string, Channel>();
 
-export function subscribe(station: Station, listener: Listener) {
+export function subscribe(station: Station, listener: Listener, audio?: StreamAudio) {
   let channel = channels.get(station.id);
   if (!channel) {
     const entry: Channel = { controller: new AbortController(), listeners: new Set() };
     channels.set(station.id, entry);
     channel = entry;
-    void monitor(station, entry.controller.signal, song => {
+    void monitor(station, entry, song => {
       const previous = entry.song;
       if (previous !== undefined && previous?.artist === song?.artist && previous?.title === song?.title) return;
       entry.song = song;
       for (const send of entry.listeners) send(song);
     });
   }
+  if (audio) channel.audio = audio;
   channel.listeners.add(listener);
   if (channel.song !== undefined) listener(channel.song);
   return () => {
+    if (audio && channel.audio === audio) {
+      channel.audio = undefined;
+      audio.reset();
+    }
     if (channel.listeners.delete(listener) && channel.listeners.size === 0) {
       channels.delete(station.id);
       channel.controller.abort();

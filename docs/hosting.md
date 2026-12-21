@@ -59,6 +59,13 @@ export COJI_IDENTIFY_SECRET="$(openssl rand -hex 32)"
 secretul, schimbă-l în ambele servicii și repornește-le împreună. Cât timp
 valorile diferă, recunoașterea poate răspunde cu `403`.
 
+Pentru [bufferul audio](../server/streamAudio.ts), conexiunea internă Node →
+Python trebuie să accepte un POST cu cel mult 480.000 de octeți, cu antetele
+`Content-Type` și `Content-Length` intacte. Evită logarea corpului cererii.
+Un POST fără corp folosește captura directă în Python. Verifică sursa în
+loguri prin `sample=buffer` sau `sample=direct`. Audio rămâne în memoria
+proceselor și se eliberează la deconectare, fără stocare în Redis.
+
 ## 3. Pornește serviciile
 
 Rulează fiecare proces sub supravegherea managerului de servicii al gazdei,

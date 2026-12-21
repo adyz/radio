@@ -22,7 +22,7 @@ PORT = os.getenv("COJI_TEST_REDIS_PORT")
 def isolated_worker(environment, barrier, release, replies):
     # Each process has its own regional and local caches. Redis is the only
     # way the workers can find out who is sampling or what was recognized.
-    async def identify(station):
+    async def identify(station, audio):
         replies.put("capture")
         if not release.wait(15):
             raise asyncio.TimeoutError

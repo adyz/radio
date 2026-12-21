@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import unittest
+from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -60,6 +61,42 @@ class Identify(unittest.TestCase):
                 self.assertEqual(request(query=query)[0], 400)
             identify.assert_not_called()
 
+    def test_only_authenticated_well_formed_sample_bodies_are_read(self):
+        body = Mock()
+        with patch.object(api, "lookup") as lookup:
+            for content_type, length, auth, status in [
+                ("audio/mpeg", "48000", None, 403),
+                ("text/plain", "48000", f"Bearer {TEST_SECRET}", 400),
+                ("audio/mpeg", "480001", f"Bearer {TEST_SECRET}", 400),
+                ("audio/mpeg", "48001", f"Bearer {TEST_SECRET}", 400),
+                ("audio/aac", "-1", f"Bearer {TEST_SECRET}", 400),
+                ("audio/aac", "1500", f"Bearer {TEST_SECRET}", 400),
+            ]:
+                self.assertEqual(request(authorization=auth, CONTENT_TYPE=content_type,
+                                         CONTENT_LENGTH=length, **{"wsgi.input": body})[0], status)
+            body.read.assert_not_called()
+            self.assertEqual(request(CONTENT_TYPE="audio/mpeg", CONTENT_LENGTH="48000",
+                                     **{"wsgi.input": BytesIO(b"short")})[0], 400)
+            lookup.assert_not_called()
+
+    def test_buffered_samples_reuse_the_same_lock_and_cache_without_storing_audio(self):
+        frame = bytes.fromhex("ff f9 5c 80 01 81 40") + b"audio"
+        aac = frame[5:] + frame * 3999 + frame[:5]
+        for content_type, data, expected in [
+            ("audio/mpeg", b"M" * 480000, b"M" * 480000),
+            ("audio/aacp", aac, frame * 3999),
+        ]:
+            api.recent.clear()
+            self.shared.clear()
+            with patch.object(api, "sample") as sample, \
+                    patch.object(api.Shazam, "recognize", return_value={"matches": []}) as recognize:
+                for _ in range(2):
+                    self.assertEqual(request(CONTENT_TYPE=content_type, CONTENT_LENGTH=str(len(data)),
+                                             **{"wsgi.input": BytesIO(data)}), (200, None))
+                sample.assert_not_called()
+                recognize.assert_awaited_once_with(expected)
+                self.assertLess(len(json.dumps(self.shared)), 1000)
+
     def test_fixed_stream_and_bounded_mp3_sample(self):
         with patch.object(api.aiohttp, "ClientSession") as session:
             get = session.return_value.__aenter__.return_value.get = MagicMock()
@@ -90,7 +127,7 @@ class Identify(unittest.TestCase):
             api.complete_aac_frames(bytes(100))
 
     def test_lookups_are_isolated_by_station(self):
-        async def identify(station):
+        async def identify(station, audio):
             return {"artist": "Artist", "title": station}
 
         with patch.object(api, "identify", side_effect=identify) as lookup:
@@ -176,7 +213,7 @@ class Identify(unittest.TestCase):
         new = {**song, "title": "A doua"}
         now = 1000
 
-        async def sample(station):
+        async def sample(station, audio):
             nonlocal now
             now += 10
             return next(results)

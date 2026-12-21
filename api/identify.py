@@ -32,6 +32,7 @@ streams["fip-radio-france"] = "https://icecast.radiofrance.fr/fip-midfi.mp3?id=o
 # These encoders omit icy-br. Values in kbit/s.
 bitrates = {"national-fm": 32, "digi-fm": 128, "profm": 128, "dance-fm": 128}
 SECONDS = 12  # ShazamIO's default recognition window.
+AUDIO_TYPES = {"audio/mpeg", "audio/aac", "audio/aacp"}
 
 
 def complete_aac_frames(audio):
@@ -60,16 +61,41 @@ async def sample(station):
     async with aiohttp.ClientSession(auto_decompress=False) as session:
         async with session.get(streams[station], allow_redirects=False, ssl=tls) as stream:
             bitrate = int(stream.headers.get("icy-br", bitrates.get(station, 0)))
-            if (stream.status != 200 or stream.content_type not in {"audio/mpeg", "audio/aac", "audio/aacp"}
+            if (stream.status != 200 or stream.content_type not in AUDIO_TYPES
                     or not 32 <= bitrate <= 320):
                 raise ValueError("Invalid radio stream")
             audio = await stream.content.readexactly(SECONDS * bitrate * 125)
             return audio if stream.content_type == "audio/mpeg" else complete_aac_frames(audio)
 
 
-async def identify(station):
+def buffered_sample(environ):
+    # Called only for an authenticated request and a station in the catalog.
+    # A bodyless POST keeps the direct sampler for feeds and unsupported streams.
+    length = environ.get("CONTENT_LENGTH") or "0"
+    if length == "0":
+        return None
+    content_type = environ.get("CONTENT_TYPE")
+    if content_type not in AUDIO_TYPES or not re.fullmatch(r"[0-9]{1,6}", length):
+        raise ValueError("Invalid sample headers")
+    bitrate, remainder = divmod(int(length), SECONDS * 125)
+    if remainder or not 32 <= bitrate <= 320:
+        raise ValueError("Invalid sample size")
+    audio = environ["wsgi.input"].read(int(length))
+    if len(audio) != int(length):
+        raise ValueError("Incomplete sample")
+    if content_type == "audio/mpeg":
+        return audio
+    try:
+        return complete_aac_frames(audio)
+    except ValueError:
+        # A mislabelled or interrupted AAC stream can still work directly.
+        return None
+
+
+async def identify(station, audio=None):
     async with asyncio.timeout(23):
-        audio = await sample(station)
+        if audio is None:
+            audio = await sample(station)
         # The default client retries some errors up to 20 times, including 429.
         async with HTTPClient(ExponentialRetry(attempts=1)) as client:
             print(f"radio station={station} shazam=start", flush=True)
@@ -179,7 +205,7 @@ def completed_capture(previous, song, owner, started, finished):
     return result
 
 
-def lookup(station):
+def lookup(station, audio=None):
     with locks[station]:
         local = recent.get(station, {})
         if deadline(local) > time.time():
@@ -219,7 +245,8 @@ def lookup(station):
         if started - previous.get("recordedAt", deadline(previous)) >= HISTORY_SECONDS:
             previous = {}
         try:
-            song = asyncio.run(identify(station))
+            print(f"radio station={station} sample={'buffer' if audio is not None else 'direct'}", flush=True)
+            song = asyncio.run(identify(station, audio))
             result = completed_capture(previous, song, owner, started, time.time())
         except RateLimited:
             cooldown = min(120, previous.get("cooldown", 15) * 2)
@@ -275,7 +302,12 @@ def app(environ, start_response):
     elif (station := requested_station(environ)) is None:
         status = "400 Bad Request"
     else:
-        result, source = lookup(station)
+        try:
+            audio = buffered_sample(environ)
+        except (ValueError, OSError):
+            start_response("400 Bad Request", headers)
+            return [b"null"]
+        result, source = lookup(station, audio)
         status, song = result["status"], result.get("song")
         now = time.time()
         delay = PENDING_POLL if "owner" in result else max(1, ceil(deadline(result) - now))
