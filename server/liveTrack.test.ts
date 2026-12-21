@@ -298,6 +298,61 @@ it.each([
   stop();
 });
 
+it('waits for the next regional lookup without extending the replay window', async () => {
+  vi.stubEnv('VERCEL', '1');
+  const now = Date.now() / 1000;
+  const record = { status: '200 OK', song, captureId: 'original', until: now + 3, nextAt: now + 23 };
+  cache.get.mockResolvedValue(record);
+  const identify = vi.fn(async () => match());
+  const listener = vi.fn(), late = vi.fn();
+  const leave = subscribeLive(station, listener, identify);
+  await advance(0);
+  expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, captureId: 'original', validForMs: 3000 });
+  await advance(3100);
+  const stop = subscribeLive(station, late, identify);
+  await advance(21_099);
+  expect(late).not.toHaveBeenCalled();
+  expect(identify).not.toHaveBeenCalled();
+  await advance(1);
+  expect(late).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 8000 });
+  leave();
+  stop();
+});
+
+it('waits out a regional pacing gap without replaying an expired miss', async () => {
+  vi.stubEnv('VERCEL', '1');
+  const now = Date.now() / 1000;
+  cache.get.mockResolvedValueOnce({ status: '200 OK', until: now - 1, nextAt: now + 18,
+    song: null, missId: 'expired' });
+  const identify = vi.fn(async () => match()), listener = vi.fn();
+  const stop = subscribeLive(station, listener, identify);
+  await advance(17_999);
+  expect(identify).not.toHaveBeenCalled();
+  expect(listener).not.toHaveBeenCalled();
+  await advance(1);
+  expect(identify).toHaveBeenCalledOnce();
+  stop();
+});
+
+it('respects the separate Python replay TTL and retry delay on the same connection', async () => {
+  const identify = vi.fn().mockResolvedValueOnce(Response.json(song, {
+    headers: { 'Retry-After': '25', 'X-Recognition-Valid-For-Ms': '1300' },
+  })).mockResolvedValueOnce(match());
+  const listener = vi.fn(), late = vi.fn();
+  const leave = subscribeLive(station, listener, identify);
+  await advance(5000);
+  expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 1300 });
+  await advance(1400);
+  const stop = subscribeLive(station, late, identify);
+  await advance(23_599);
+  expect(late).not.toHaveBeenCalled();
+  expect(identify).toHaveBeenCalledOnce();
+  await advance(1);
+  expect(late).toHaveBeenCalledExactlyOnceWith({ ...recognized, validForMs: 8000 });
+  leave();
+  stop();
+});
+
 it('falls back to Python when the regional record is expired, malformed or unavailable', async () => {
   vi.stubEnv('VERCEL', '1');
   cache.get.mockResolvedValueOnce({ status: '429 Too Many Requests', until: Date.now() / 1000 - 1 })

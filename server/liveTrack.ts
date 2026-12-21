@@ -140,7 +140,7 @@ class LiveChannel {
     if (cached) {
       this.reusable = true;
       this.logRecognition('cache=hit', cached.status, cached.song);
-      this.publishRecognition(cached.song, cached.delay, cached.missId, cached.captureId);
+      this.publishRecognition(cached.song, cached.validForMs ?? cached.delay, cached.missId, cached.captureId);
       const offset = cached.status === 202 ? 0 : followerDelay + this.stagger;
       if (!signal.aborted) this.schedule(signal, cached.delay + offset);
       return;
@@ -166,6 +166,7 @@ class LiveChannel {
     let missId: string | undefined;
     let captureId: string | undefined;
     let retryAfter = 0;
+    let validForMs = interval;
     let offset = 0;
     try {
       const response = await identify(this.station, signal);
@@ -175,6 +176,8 @@ class LiveChannel {
       retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       if (response.status === 429 && !retryAfter) retryAfter = 30_000;
       if (response.status === 200) {
+        const ttl = response.headers.get('X-Recognition-Valid-For-Ms');
+        if (ttl !== null) validForMs = Math.min(interval, Number(ttl));
         captureId = response.headers.get('X-Recognition-Id') ?? undefined;
         missId = response.headers.get('X-Recognition-Miss') ?? undefined;
         const data = await response.json();
@@ -189,7 +192,7 @@ class LiveChannel {
     if (signal.aborted) return;
     const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
     // Reconfirmations renew the display timeout even for identical text.
-    this.publishRecognition(song, Math.min(interval, delay), missId, captureId);
+    if (validForMs > 0) this.publishRecognition(song, Math.min(validForMs, delay), missId, captureId);
     if (!signal.aborted) this.schedule(signal, delay + offset);
   }
 

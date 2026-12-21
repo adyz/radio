@@ -111,12 +111,12 @@ Browserul trimite doar ID-ul postului și primește piesa prin SSE, inclusiv
   browserul redeschide SSE și primește rezultatul aceleiași capturi imediat
   ce este disponibil, dacă e încă valabil. Pe Vercel, `waitUntil` lasă
   cererea Python să se termine după închiderea conexiunii.
-- Intervalul obișnuit dintre începuturile capturilor este de **15 secunde**.
+- Intervalul obișnuit dintre începuturile capturilor este de **18 secunde**.
   După două capturi consecutive cu aceeași piesă sau două fără potrivire,
-  intervalul poate crește până la **20 de secunde**. Asta reduce apelurile
-  cu până la 25% în perioade stabile, dar poate întârzia detectarea unei
-  schimbări cu până la 5 secunde. Un rezultat diferit readuce intervalul
-  la 15 secunde. Serverul așteaptă întotdeauna finalizarea capturii în curs.
+  intervalul devine **22 de secunde**. Un rezultat diferit îl readuce la 18 s.
+  Aceste intervale se aplică după prima identificare. Serverul transmite
+  imediat piesa identificată și lasă cel puțin 2 s de la finalizarea capturii
+  până la următoarea. Limitările temporare pot mări intervalul.
 - Datele postului au prioritate. Când apar, serverul oprește identificarea.
   Playerul șterge potrivirea salvată și schimbă pictograma, chiar dacă piesa
   e aceeași. Un bloc ICY gol nu șterge o piesă recunoscută.
@@ -135,8 +135,7 @@ Browserul trimite doar ID-ul postului și primește piesa prin SSE, inclusiv
   nouă reia numărătoarea de la zero, chiar dacă reconfirmă aceeași piesă.
   Retransmiterea aceluiași `captureId` la revenire păstrează termenul inițial.
 - La prima captură fără potrivire, playerul păstrează ultima piesă recunoscută.
-  După **două capturi consecutive fără potrivire** (de obicei în jur de 30 de
-  secunde de la ultima identificare), șterge piesa din player, titlul filei,
+  După **două capturi consecutive fără potrivire**, șterge piesa din player, titlul filei,
   comenzile media și cache-ul filei. Dacă postul transmite între timp un titlu,
   acesta are prioritate.
 - O captură finalizată fără potrivire (HTTP 200 cu `null`) primește un ID unic.
@@ -162,23 +161,29 @@ păstrează fragmentele audio.
   [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache), cu spațiul
   de nume `recognition-v1` și ID-ul postului. Doar Python scrie în cache.
 - Node trimite prin SSE o piesă încă valabilă. Respectă și un rezultat gol,
-  o eroare temporară sau o pauză cerută de Shazam, fără o nouă invocare Python.
+  o eroare temporară sau o pauză după un răspuns `429`, fără o nouă invocare Python.
   Dacă înregistrarea lipsește, a expirat sau nu poate fi citită, apelează Python.
-- Rezultatul poate fi refolosit până la următoarea verificare, între 2 și
-  15 secunde de la finalizarea capturii. Python păstrează înregistrarea încă
-  15 secunde după termenul `until` doar pentru a compara următorul rezultat.
-  Instanțele care au reutilizat rezultatul așteaptă între 1,2 și 2 secunde după expirare înainte
-  de următoarea citire, pentru ca prima instanță să poată începe noua captură.
-  Acest interval nu prelungește valabilitatea piesei.
+- Un rezultat se poate retransmite până la `until`, cel mult **15 secunde**
+  de la finalizarea capturii. Python comunică timpul rămas prin
+  `X-Recognition-Valid-For-Ms`. Următoarea captură poate începe la `nextAt`.
+  Între cele două termene, Node așteaptă fără să retransmită titlul sau ratarea.
+  Dacă primește o cerere în acest interval, Python răspunde cu `202` și timpul
+  rămas până la `nextAt`. Instanțele care au preluat o piesă din cache mai
+  așteaptă 1,2–2 s pentru ca prima instanță să poată începe următoarea captură.
 - O captură în curs are un marcaj `202` timp de cel mult 26 de secunde.
   Node recitește cache-ul după cel mult 2 secunde. În același proces Python,
   capturile unui post se execută pe rând. Între procese, Redis permite
   rezervarea atomică a postului. Fără Redis, două instanțe pot încă porni
   capturi simultane pe un cache regional gol.
-- `X-Recognition-Cache` indică `hit` sau `miss`, iar `Retry-After` indică
-  timpul rămas până la următoarea verificare. La răspunsuri `429` consecutive,
-  postul intră în pauză 30, apoi 60 și cel mult 120 de secunde. ShazamIO
-  face o singură încercare pentru fiecare captură.
+- `X-Recognition-Cache` indică `hit` sau `miss`. Python calculează antetul
+  `Retry-After` în secunde. ShazamIO face o singură încercare pe captură.
+  La răspunsuri `429` consecutive, aplicația așteaptă 30, apoi 60 și cel mult
+  120 s. Fiecare `429` ridică și intervalul minim al postului la 25 s,
+  apoi cu câte 5 s până la 35 s. Un răspuns acceptat întrerupe seria de
+  `429`. După fiecare 10 capturi acceptate, pragul scade cu 5 s până la
+  20 s, apoi dispare după încă 10. Se aplică mereu intervalul mai lung
+  dintre prag și ritmul de 18/22 s. Capturile fără potrivire contează
+  ca răspunsuri acceptate. Erorile și citirile din cache nu se numără.
 - Fiecare filă care folosește SSE are propria conexiune. O citire din cache
   în Node consumă din cota de citiri. Apelurile către Python consumă invocări
   Vercel inclusiv când Python găsește o potrivire în cache. Pe Hobby, citirile
@@ -208,6 +213,9 @@ descrie varianta cu Redis local.
   distincte. [SET NX GET](https://redis.io/docs/latest/commands/set/) rezervă
   atomic o cheie liberă sau întoarce înregistrarea existentă. Celelalte
   instanțe primesc starea capturii, titlul, ratarea sau pauza după o eroare.
+  Ultimul rezultat și ritmul postului rămân în Redis și în cache-ul regional
+  până la 5 minute. După termenul următoarei capturi, `SET IFEQ` rezervă
+  postul numai dacă înregistrarea anterioară este încă aceeași.
 - Rezervarea expiră după 30 de secunde dacă procesul se oprește. Captura
   are o limită de 23 de secunde. La final, `SET IFEQ` înlocuiește rezervarea
   direct cu rezultatul doar dacă aparține încă acelui proces. Astfel, un
@@ -216,10 +224,11 @@ descrie varianta cu Redis local.
 - Dacă Redis e configurat și inaccesibil, Python răspunde cu `503` și indică
   o reîncercare după 15 secunde. Nu pornește capturi independente. Redarea
   audio și titlurile furnizate de post continuă să funcționeze.
-- O captură obișnuită folosește două comenzi Redis, plus câte o comandă
-  pentru fiecare încercare concurentă care trece de cache-urile locale.
-  Un post verificat permanent la 15 secunde consumă 345.600 de comenzi
-  pentru capturi în 30 de zile. Urmărește consumul cumulat al posturilor
+- O captură obișnuită folosește două comenzi Redis. O instanță nouă sau
+  concurentă poate avea nevoie de comenzi suplimentare pentru citirea
+  istoricului și rezervare. La două comenzi pe captură, un post verificat
+  continuu la 18 s consumă 288.000 de comenzi în 30 de zile.
+  Urmărește consumul cumulat al posturilor
   și mediilor în raport cu [limita planului Free](https://upstash.com/docs/redis/overall/billing).
 
 #### Verificare în jurnalele Vercel
@@ -238,6 +247,7 @@ Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
 | `redis=hit` | Redis a returnat o rezervare sau un rezultat existent. |
 | `redis=published` | Procesul a publicat rezultatul identificării în Redis. |
 | `shazam=start` | Python a obținut fragmentul audio și a pornit recunoașterea. |
+| `next_in`, `floor`, `accepted` | Secundele până la următoarea captură, intervalul minim impus după o limitare și câte răspunsuri acceptate s-au acumulat la acest prag. |
 
 La un răspuns `status=200`, câmpul `match` arată dacă există o piesă validă.
 Pentru Pro-B, `match=true` include în `track` artistul și titlul transmise prin
