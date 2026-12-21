@@ -495,12 +495,14 @@ Precizia recunoașterii unei piese reale se verifică separat.
 
 ## Dev
 
-Node.js 20.19+ is required because the current Vitest/Vite toolchain depends on a Vite version that does not run correctly on older Node 18 builds. Use the committed `.nvmrc` before installing dependencies or running tests:
+Proiectul cere Node.js 24 sau mai nou. Pentru a folosi aceeași versiune
+majoră ca în GitHub Actions, rulează comenzile din rădăcina proiectului.
 
 ```bash
 nvm install
 nvm use
-node --version  # should be v20.19.0 or newer
+node --version  # v24.x
+npm ci
 ```
 
 ```bash
