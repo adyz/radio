@@ -4,14 +4,15 @@ import { streamWithTitles } from './js/icyStream';
 // Bump APP_CACHE version when static files change to force re-cache.
 // Bump SOUND_CACHE version when sound files change.
 
-const APP_CACHE_NAME = 'radio-app-v29';
-const CACHE_NAME = 'radio-images-v3';
-const SOUND_CACHE_NAME = 'radio-sounds-v2';
+const APP_CACHE_NAME = 'radio-app-v30';
+const IMAGE_CACHE_NAME = 'radio-images-v3';
+const SOUND_CACHE_NAME = 'radio-sounds-v3';
 const MAX_CACHED_IMAGES = 30;
 
 // App shell — everything needed to render the page offline.
 // CSS is inlined into index.html at build time; all app JS is bundled
 // into js/index.js (stable, hash-free names — see vite.config.js).
+const absoluteUrl = path => new URL(path, self.location.href).href;
 const APP_SHELL = [
   './',
   './index.html',
@@ -29,55 +30,88 @@ const APP_SHELL = [
   './images/icons/maskable-512x512.png',
   './images/icons/mstile-150.png',
   './images/icons/safari-pinned-tab.svg',
-];
+].map(absoluteUrl);
 
 const PRECACHE_SOUNDS = [
   './sounds/loading-low.mp3',
   './sounds/error-low.mp3',
-];
+].map(absoluteUrl);
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    Promise.all([
-      (async () => {
-        const cache = await caches.open(APP_CACHE_NAME);
-        for (const url of APP_SHELL) {
-          try { await cache.add(url); } catch (_) { /* individual failure won't block install */ }
-        }
-      })(),
-      (async () => {
-        const cache = await caches.open(SOUND_CACHE_NAME);
-        for (const url of PRECACHE_SOUNDS) {
-          try { await cache.add(url); } catch (_) { /* individual failure won't block install */ }
-        }
-      })(),
-    ])
-  );
-  self.skipWaiting();
+async function precache(name, urls) {
+  try {
+    const cache = await caches.open(name);
+    for (const url of urls) {
+      try { await cache.add(url); } catch { /* Retry missing files on demand. */ }
+    }
+  } catch { /* Storage may be disabled. */ }
+}
+
+self.addEventListener('install', event => {
+  event.waitUntil(Promise.all([
+    precache(APP_CACHE_NAME, APP_SHELL),
+    precache(SOUND_CACHE_NAME, PRECACHE_SOUNDS),
+    self.skipWaiting(),
+  ]));
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    (async () => {
-      // Clean old caches from previous versions
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    try {
+      const current = [APP_CACHE_NAME, IMAGE_CACHE_NAME, SOUND_CACHE_NAME];
       const keys = await caches.keys();
-      await Promise.all(
-        keys
-          .filter(k => k.startsWith('radio-') && k !== APP_CACHE_NAME && k !== CACHE_NAME && k !== SOUND_CACHE_NAME)
-          .map(k => caches.delete(k))
-      );
-      await self.clients.claim();
-    })()
-  );
+      await Promise.all(keys
+        .filter(key => key.startsWith('radio-') && !current.includes(key))
+        .map(key => caches.delete(key)));
+    } catch { /* Cache maintenance must not prevent activation. */ }
+    await self.clients.claim();
+  })());
 });
 
-// Trim cache to prevent unbounded growth (FIFO: oldest entries evicted first)
-async function trimCache() {
-  const cache = await caches.open(CACHE_NAME);
-  const keys = await cache.keys();
-  if (keys.length > MAX_CACHED_IMAGES) {
-    await Promise.all(keys.slice(0, keys.length - MAX_CACHED_IMAGES).map(k => cache.delete(k)));
+async function cached(name, url) {
+  try {
+    const cache = await caches.open(name);
+    return await cache.match(url);
+  } catch {
+    return undefined;
   }
+}
+
+async function remember(name, url, response) {
+  try {
+    // Clone before the browser starts reading the network response.
+    const copy = response.clone();
+    const cache = await caches.open(name);
+    await cache.put(url, copy);
+    if (name === IMAGE_CACHE_NAME) {
+      const keys = await cache.keys();
+      const excess = keys.length - MAX_CACHED_IMAGES;
+      if (excess > 0) await Promise.all(keys.slice(0, excess).map(key => cache.delete(key)));
+    }
+  } catch { /* A failed write must never replace a successful response. */ }
+}
+
+async function serve(event, name) {
+  const { request } = event;
+  const { url } = request;
+  if (name === SOUND_CACHE_NAME) {
+    const sound = await cached(name, url);
+    if (sound) return sound;
+  }
+
+  let response;
+  try {
+    response = await fetch(request);
+  } catch {
+    const fallback = name !== SOUND_CACHE_NAME && await cached(name, url);
+    return fallback || (name === IMAGE_CACHE_NAME
+      ? Response.error()
+      : new Response('Offline', { status: 503 }));
+  }
+
+  if (response.status === 200 || (name === IMAGE_CACHE_NAME && response.type === 'opaque')) {
+    event.waitUntil(remember(name, url, response));
+  }
+  return response;
 }
 
 // Only the next matching audio request from this tab is eligible. A different
@@ -96,7 +130,6 @@ self.addEventListener('message', event => {
 // Serve cached Cloudinary images, sound files, and app shell when offline
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
-  const reqUrl = new URL(url, self.location.origin);
 
   const job = pending.get(event.clientId);
   if (job?.url === url && event.request.destination === 'audio') {
@@ -105,82 +138,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Live metadata must never be restored from an offline app shell.
-  if (reqUrl.origin === self.location.origin && reqUrl.pathname.startsWith('/api/')) return;
-
-  // Sound files — cache-first (pre-cached at install, same-origin /sounds/ only)
-  if (
-    event.request.method === 'GET' &&
-    reqUrl.origin === self.location.origin &&
-    reqUrl.pathname.startsWith('/sounds/') &&
-    reqUrl.pathname.endsWith('.mp3')
-  ) {
-    event.respondWith(
-      (async () => {
-        const cache = await caches.open(SOUND_CACHE_NAME);
-        const cached = await cache.match(event.request);
-        if (cached) return cached;
-        try {
-          const response = await fetch(event.request);
-          if (response.ok) await cache.put(event.request, response.clone());
-          return response;
-        } catch (_) {
-          return new Response('', { status: 503, statusText: 'Offline' });
-        }
-      })()
-    );
-    return;
+  // Exact URLs keep the cache bounded and exclude API calls, downloads and
+  // query variants. Only the two feedback sounds use a cache-first strategy.
+  if (event.request.method !== 'GET') return;
+  const reqUrl = new URL(url);
+  if (APP_SHELL.includes(url)) {
+    event.respondWith(serve(event, APP_CACHE_NAME));
+  } else if (PRECACHE_SOUNDS.includes(url)) {
+    event.respondWith(serve(event, SOUND_CACHE_NAME));
+  } else if (reqUrl.origin === 'https://res.cloudinary.com' &&
+             reqUrl.pathname.startsWith('/adrianf/image/upload/')) {
+    event.respondWith(serve(event, IMAGE_CACHE_NAME));
   }
-
-  // App shell — network-first, fallback to cache for offline
-  if (
-    event.request.method === 'GET' &&
-    reqUrl.origin === self.location.origin &&
-    !reqUrl.pathname.startsWith('/sounds/')
-  ) {
-    event.respondWith(
-      (async () => {
-        try {
-          const response = await fetch(event.request);
-          if (response.ok) {
-            const cache = await caches.open(APP_CACHE_NAME);
-            await cache.put(event.request, response.clone());
-          }
-          return response;
-        } catch (_) {
-          const cached = await caches.match(event.request);
-          return cached || new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });
-        }
-      })()
-    );
-    return;
-  }
-
-  if (!url.includes('res.cloudinary.com') || event.request.method !== 'GET') return;
-
-  event.respondWith(
-    (async () => {
-      try {
-        const response = await fetch(event.request);
-
-        if (response.ok || response.type === 'opaque') {
-          const clone = response.clone();
-          event.waitUntil(
-            (async () => {
-              try {
-                const cache = await caches.open(CACHE_NAME);
-                await cache.put(event.request, clone);
-                await trimCache();
-              } catch (_) { /* swallow cache errors */ }
-            })()
-          );
-        }
-
-        return response;
-      } catch (_) {
-        const cached = await caches.match(event.request);
-        return cached || Response.error();
-      }
-    })()
-  );
 });

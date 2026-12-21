@@ -75,7 +75,12 @@ La pauză sau când lipsesc datele piesei, al doilea rând revine la
 
 Vite înregistrează [ruta](api/now-playing.ts) pentru `npm run dev` și `npm start`
 după build. Publicarea exclusivă a directorului `dist/` nu include ruta SSE.
-Service worker-ul exclude API-ul din cache.
+Service worker-ul păstrează pentru offline doar URL-urile exacte ale fișierelor
+din [lista aplicației](src/sw.js) și ale celor două sunete. API-ul, descărcările
+și variantele cu parametri în URL ocolesc aceste cache-uri. Pentru postere,
+acceptă doar imaginile Coji de pe `https://res.cloudinary.com` și păstrează
+cel mult 30 de intrări la actualizare. O eroare de stocare lasă răspunsul
+primit de la server disponibil pentru redare.
 
 Pe Vercel, [configurația](vercel.json) activează Fluid Compute și anularea
 cererilor. Funcția închide SSE după 285 de secunde, înainte de
