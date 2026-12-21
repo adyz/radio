@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { waitUntil } from '@vercel/functions';
 import { track, type RadioTrack, type Station } from '../src/js/radioTrack.js';
 import { subscribe } from './nowPlaying.js';
-import { readRecognition } from './recognitionCache.js';
+import { readDisplay, readRecognition } from './recognitionCache.js';
 import { StreamAudio, type AudioSample } from './streamAudio.js';
 
 // Identifies this in-memory channel registry across concurrent SSE requests.
@@ -13,10 +13,15 @@ const stationGrace = 5000;
 // Retry-After from Python rounds up to whole seconds. A follower should
 // check just after the worker that initiated the previous capture.
 const followerDelay = 1200;
-type RecognitionMiss = { source: 'shazam'; matched: false; missId: string };
-type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number; captureId?: string }) | RecognitionMiss;
+type RecognitionMiss = { source: 'shazam'; matched: false; missId: string; cleared?: true };
+type LiveTrack = (RadioTrack & {
+  source?: 'shazam'; validForMs?: number; displayForMs?: number; captureId?: string; firstMissId?: string;
+}) | RecognitionMiss;
 type Listener = (song: LiveTrack | null) => void;
-type Identify = (station: Station, signal: AbortSignal, sample?: AudioSample) => Promise<Response>;
+type Identify = {
+  (station: Station, signal: AbortSignal, sample?: AudioSample): Promise<Response>;
+  snapshot?: (station: Station, signal: AbortSignal) => Promise<Response>;
+};
 
 // Only call the project's own Python route. An incoming Host header can
 // select a known deployment alias, never supply a destination.
@@ -35,15 +40,21 @@ export function recognizer(host?: string, cookies?: string): Identify | undefine
     const auth = cookies?.split(/;\s*/).find(cookie => cookie.startsWith('_vercel_jwt='));
     if (auth) headers.set('Cookie', auth);
   }
-  return async (station, signal, sample) => {
+  async function request(station: Station, signal: AbortSignal, mode: 'state' | 'snapshot', sample?: AudioSample) {
     if (!base) throw new Error('Missing deployment URL');
     const requestHeaders = new Headers(headers);
+    requestHeaders.set('X-Recognition-Mode', mode);
     if (sample) requestHeaders.set('Content-Type', sample.type);
     return fetch(base + '/api/identify?station=' + encodeURIComponent(station.id), {
       method: 'POST', headers: requestHeaders, body: sample?.bytes, redirect: 'error',
-      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(mode === 'snapshot' ? 4000 : 30_000)]),
     });
-  };
+  }
+  const identify: Identify = (station, signal, sample) => request(station, signal, 'state', sample);
+  if (process.env.COJI_REDIS_URL || process.env.REDIS_URL || process.env.KV_URL) {
+    identify.snapshot = (station, signal) => request(station, signal, 'snapshot');
+  }
+  return identify;
 }
 
 class LiveChannel {
@@ -57,6 +68,7 @@ class LiveChannel {
   private timer?: ReturnType<typeof setTimeout>;
   private latest?: LiveTrack | null;
   private freshUntil = 0;
+  private displayUntil = 0;
   private lookupAfter = 0;
   // Keep the current capture or its retry deadline across a gap in listeners.
   private reusable = false;
@@ -69,7 +81,7 @@ class LiveChannel {
         this.stopRecognition();
       } else {
         // An empty ICY block must not erase a Shazam match.
-        if (this.freshUntil) return;
+        if (this.freshUntil || this.displayUntil) return;
         this.startRecognition();
       }
       this.publish(song);
@@ -98,18 +110,41 @@ class LiveChannel {
     else if (song === null && missId) this.publish({ source: 'shazam', matched: false, missId }, validForMs);
   }
 
-  private publish(song: LiveTrack | null, validForMs = 0) {
+  private share(display: NonNullable<ReturnType<typeof readDisplay>>, validForMs = 0) {
+    const { song, captureId, firstMissId, expiresAt, missId } = display;
+    if (!song) {
+      if (this.latest && 'missId' in this.latest && this.latest.missId === missId) return;
+      return this.publish({ source: 'shazam', matched: false, missId, cleared: true }, 0, expiresAt);
+    }
+    if (this.latest && 'title' in this.latest && this.latest.captureId === captureId) {
+      // Existing listeners get the miss once. Late listeners need both the
+      // original song and the first missed capture on their initial event.
+      if (firstMissId && !this.latest.firstMissId) {
+        this.latest.firstMissId = firstMissId;
+        for (const listener of this.listeners.keys()) {
+          listener({ source: 'shazam', matched: false, missId: firstMissId });
+        }
+      }
+      return;
+    }
+    this.publish({ ...song, captureId, firstMissId }, validForMs, expiresAt);
+  }
+
+  private publish(song: LiveTrack | null, validForMs = 0, displayUntil = 0) {
     this.latest = song;
     this.freshUntil = validForMs ? Date.now() + validForMs : 0;
+    this.displayUntil = displayUntil;
     for (const listener of this.listeners.keys()) this.replay(listener);
   }
 
   private replay(listener: Listener) {
     if (this.latest === undefined) return;
-    if (!this.freshUntil) return listener(this.latest);
-    const validForMs = this.freshUntil - Date.now();
-    if (validForMs <= 0) return;
-    if (this.latest && 'title' in this.latest) listener({ ...this.latest, source: 'shazam', validForMs });
+    if (!this.freshUntil && !this.displayUntil) return listener(this.latest);
+    const now = Date.now();
+    if ((this.displayUntil || this.freshUntil) <= now) return;
+    const validForMs = Math.max(0, this.freshUntil - now);
+    const displayForMs = this.displayUntil ? this.displayUntil - now : undefined;
+    if (this.latest && 'title' in this.latest) listener({ ...this.latest, source: 'shazam', validForMs, displayForMs });
     else listener(this.latest);
   }
 
@@ -118,7 +153,7 @@ class LiveChannel {
     this.recognition = new AbortController();
     this.lookupAfter = Date.now() + stationGrace + this.stagger;
     // A warm result (or a remote capture) doesn't need the station grace period.
-    void this.follow(this.recognition.signal);
+    void this.follow(this.recognition.signal, true);
   }
 
   private stopRecognition() {
@@ -135,7 +170,20 @@ class LiveChannel {
     }, delay);
   }
 
-  private async follow(signal: AbortSignal) {
+  private async restore(signal: AbortSignal) {
+    const snapshot = this.listeners.values().next().value?.snapshot;
+    if (!snapshot) return;
+    try {
+      const response = await snapshot(this.station, signal);
+      const display = response.ok && readDisplay(this.station, await response.json());
+      if (display && !signal.aborted && !this.reusable) this.share(display);
+    } catch {
+      // A cold read must never hold up the normal ICY or sampling path.
+      if (!signal.aborted) this.log('snapshot=error');
+    }
+  }
+
+  private async follow(signal: AbortSignal, initial = false) {
     this.reusable = false;
     const cached = await readRecognition(this.station).catch(() => {
       this.log('cache=error');
@@ -144,12 +192,15 @@ class LiveChannel {
     if (cached) {
       this.reusable = true;
       this.logRecognition('cache=hit', cached.status, cached.song);
-      this.publishRecognition(cached.song, cached.validForMs ?? cached.delay, cached.missId, cached.captureId);
+      if (cached.display) this.share(cached.display, cached.song ? cached.validForMs : 0);
+      else this.publishRecognition(cached.song, cached.validForMs ?? cached.delay, cached.missId, cached.captureId);
       const offset = cached.status === 202 ? 0 : followerDelay + this.stagger;
       if (!signal.aborted) this.schedule(signal, cached.delay + offset);
       return;
     }
 
+    // One read per cold channel, shared by everyone joining during grace.
+    if (initial) void this.restore(signal);
     // Recheck the regional cache after the grace period. Another instance
     // might have started a capture while we waited for broadcaster metadata.
     const remaining = this.lookupAfter - Date.now();
@@ -173,6 +224,7 @@ class LiveChannel {
     let captureId: string | undefined;
     let retryAfter = 0;
     let validForMs = interval;
+    let display: ReturnType<typeof readDisplay>;
     let offset = 0;
     try {
       const response = await identify(this.station, signal, sample);
@@ -181,13 +233,16 @@ class LiveChannel {
       if (cache === 'hit' && response.status !== 202) offset = followerDelay + this.stagger;
       retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       if (response.status === 429 && !retryAfter) retryAfter = 30_000;
-      if (response.status === 200) {
+      const hasDisplay = response.headers.get('X-Recognition-Display') === '1';
+      if (response.status === 200 || hasDisplay) {
         const ttl = response.headers.get('X-Recognition-Valid-For-Ms');
         if (ttl !== null) validForMs = Math.min(interval, Number(ttl));
         captureId = response.headers.get('X-Recognition-Id') ?? undefined;
         missId = response.headers.get('X-Recognition-Miss') ?? undefined;
-        const data = await response.json();
-        song = data === null ? null : track(this.station, data?.artist, data?.title) ?? undefined;
+        const body = await response.json();
+        if (hasDisplay) display = readDisplay(this.station, body?.display);
+        const data = hasDisplay ? body?.song : body;
+        if (response.status === 200) song = data === null ? null : track(this.station, data?.artist, data?.title) ?? undefined;
       } else {
         await response.body?.cancel();
       }
@@ -198,7 +253,8 @@ class LiveChannel {
     if (signal.aborted) return;
     const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
     // Reconfirmations renew the display timeout even for identical text.
-    if (validForMs > 0) this.publishRecognition(song, Math.min(validForMs, delay), missId, captureId);
+    if (display) this.share(display, song ? Math.min(validForMs, delay) : 0);
+    else if (validForMs > 0) this.publishRecognition(song, Math.min(validForMs, delay), missId, captureId);
     if (!signal.aborted) this.schedule(signal, delay + offset);
   }
 

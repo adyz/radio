@@ -131,13 +131,15 @@ class RedisIntegration(unittest.TestCase):
         self.assertEqual([worker.exitcode for worker in workers], [0] * 5)
 
     def test_recovery_after_expiry_rejects_a_late_writer(self):
-        lease = json.dumps({"owner": "original", "until": time.time() + 26})
-        replacement = json.dumps({"owner": "replacement", "until": time.time() + 26})
-        self.assertEqual(api.reserve(self.client, self.key, lease, {}, time.time()), (True, {}))
+        pending = {"owner": "original", "until": time.time() + 26}
+        lease, _ = api.reserve(self.client, self.key, pending, {}, time.time())
+        self.assertEqual(lease, json.dumps(pending))
         self.assertTrue(0 < self.client.ttl(self.key) <= api.LEASE_SECONDS)
         self.client.pexpire(self.key, 1)
         time.sleep(0.02)
-        self.assertEqual(api.reserve(self.client, self.key, replacement, {}, time.time()), (True, {}))
+        pending["owner"] = "replacement"
+        replacement, _ = api.reserve(self.client, self.key, pending, {}, time.time())
+        self.assertEqual(replacement, json.dumps(pending))
         result = {"status": "200 OK", "song": SONG, "until": time.time() + 8}
         self.assertFalse(api.publish_if_owner(self.client, self.key, lease, result))
         self.assertEqual(self.client.get(self.key), replacement)
@@ -173,6 +175,62 @@ class RedisIntegration(unittest.TestCase):
                 repeated, source = api.lookup(STATION)
                 self.assertEqual((source, repeated["nextAt"]), ("miss", 1040))
                 self.assertEqual(commands.call_count, 2)
+
+    def test_cold_listener_sees_the_original_deadline_during_a_lease_and_cooldown(self):
+        with patch.object(api.time, "time", return_value=1000) as clock, \
+                patch.object(api, "identify", return_value=SONG) as identify:
+            match, _ = api.lookup(STATION)
+            expected = {"song": SONG, "captureId": match["captureId"], "expiresAt": 1090000}
+            api.recent.clear()
+            clock.return_value = 1016
+            before = self.client.get(self.key)
+            self.assertEqual(api.snapshot(STATION), expected)
+            self.assertEqual(self.client.get(self.key), before)
+            self.assertIsNone(api.snapshot("urban-fm"))
+            identify.assert_awaited_once()
+
+            async def limited(station, audio):
+                self.assertIn("owner", json.loads(self.client.get(self.key)))
+                self.assertEqual(api.snapshot(station), expected)
+                raise api.RateLimited()
+
+            identify.side_effect = limited
+            clock.return_value = 1018
+            self.assertEqual(api.lookup(STATION)[0]["cooldown"], 30)
+            api.recent.clear()
+            clock.return_value = 1048
+            self.assertEqual(api.lookup(STATION)[0]["cooldown"], 60)
+            clock.return_value = 1089.999
+            self.assertEqual(api.snapshot(STATION), expected)
+            clock.return_value = 1090
+            self.assertIsNone(api.snapshot(STATION))
+            self.assertEqual(api.lookup(STATION)[0]["cooldown"], 60)
+            self.assertEqual(identify.await_count, 3)
+
+    def test_two_distinct_misses_clear_the_song_across_cold_workers_even_with_a_429(self):
+        with patch.object(api.time, "time", return_value=1000) as clock, \
+                patch.object(api, "identify", side_effect=[SONG, None, api.RateLimited(), None, SONG]):
+            first, _ = api.lookup(STATION)
+            clock.return_value = 1018
+            api.recent.clear()
+            miss, _ = api.lookup(STATION)
+            expected = {**first["display"], "firstMissId": miss["missId"]}
+            self.assertEqual(api.snapshot(STATION), expected)
+            api.recent.clear()
+            self.assertEqual(api.lookup(STATION), (miss, "hit"))
+            clock.return_value = 1036
+            api.lookup(STATION)
+            self.assertEqual(api.snapshot(STATION), expected)
+            api.recent.clear()
+            clock.return_value = 1066
+            second, _ = api.lookup(STATION)
+            self.assertEqual(api.snapshot(STATION), {"missId": second["missId"], "cleared": True,
+                                                     "expiresAt": expected["expiresAt"]})
+            self.assertNotEqual(second["missId"], miss["missId"])
+            clock.return_value = 1091
+            renewed, _ = api.lookup(STATION)
+            self.assertEqual(api.snapshot(STATION), {"song": SONG, "captureId": renewed["captureId"],
+                                                     "expiresAt": 1181000})
 
     def test_cooldown_is_shared_without_regional_cache(self):
         with patch.object(api, "identify", side_effect=api.RateLimited) as identify:

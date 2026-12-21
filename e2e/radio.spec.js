@@ -582,6 +582,31 @@ test.describe('Radio Player E2E', () => {
     await expect(page).toHaveTitle('Radio Pro-B România');
   });
 
+  test('a late listener gets only the remaining display time, even across a reload', async ({ page }) => {
+    const c = await startProB(page);
+    await send(page, { ...match, captureId: 'original', displayForMs: 6500 });
+    await page.clock.fastForward(2500);
+    await page.reload();
+    await c.playButton.click();
+    await expect(page.locator('#trackTitle')).toHaveText(match.title);
+    await send(page, { ...match, captureId: 'original', displayForMs: 90_000 });
+    await page.clock.fastForward(4500);
+    await expect(page.locator('#nowPlayingTrack')).toBeHidden();
+    await expect(page).toHaveTitle('Radio Pro-B România');
+  });
+
+  test('carries a first missed capture to a late listener and accepts a shared clear on reconnect', async ({ page }) => {
+    await startProB(page);
+    await send(page, { ...match, captureId: 'original', displayForMs: 48_000, firstMissId: 'first', validForMs: 0 });
+    await expect(page.locator('#trackTitle')).toHaveText(match.title);
+    await send(page, miss('second'));
+    await expect(page.locator('#nowPlayingTrack')).toBeHidden();
+    await send(page, { ...match, captureId: 'new', displayForMs: 89_000 });
+    await send(page, { ...miss('fourth'), cleared: true });
+    await expect(page.locator('#nowPlayingTrack')).toBeHidden();
+    await expect(page).toHaveTitle('Radio Pro-B România');
+  });
+
   test('does not restore Pro-B after spending more than 15 seconds away', async ({ page }) => {
     const c = await startProB(page);
     await send(page, match);
