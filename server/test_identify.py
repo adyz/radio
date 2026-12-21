@@ -45,6 +45,51 @@ class Identify(unittest.TestCase):
             self.assertEqual(request(authorization=None, query="station=unknown"), (403, None))
             lookup.assert_not_called()
 
+    def test_snapshot_is_private_and_never_takes_the_capture_lock_or_starts_a_lookup(self):
+        opts = {"HTTP_X_RECOGNITION_MODE": "snapshot"}
+        with patch.object(api, "lookup") as lookup, patch.object(api, "snapshot", wraps=api.snapshot) as read:
+            self.assertEqual(request(authorization=None, **opts), (403, None))
+            self.assertEqual(request(query="station=unknown", **opts), (400, None))
+            read.assert_not_called()
+            self.assertEqual(request(**opts), (200, None))
+            lookup.assert_not_called()
+            self.assertFalse(self.shared)
+
+    def test_display_is_distinct_from_replay_and_survives_invalid_responses(self):
+        song = {"artist": "Artist", "title": "Title"}
+        opts = {"HTTP_X_RECOGNITION_MODE": "state"}
+        with patch.object(api.time, "time", return_value=1000) as clock, \
+                patch.object(api, "identify", side_effect=[song, None, ValueError(), song]) as identify:
+            headers = {}
+            status, body = request(headers=headers, **opts)
+            display = {"song": song, "expiresAt": 1090000, "captureId": headers["X-Recognition-Id"]}
+            self.assertEqual((status, body), (200, {"song": song, "display": display}))
+            self.assertEqual(headers["X-Recognition-Display"], "1")
+            clock.return_value = 1016
+            self.assertEqual(request(**opts), (202, {"song": None, "display": display}))
+            clock.return_value = 1018
+            status, body = request(headers=headers, **opts)
+            display["firstMissId"] = headers["X-Recognition-Miss"]
+            self.assertEqual((status, body), (200, {"song": None, "display": display}))
+            clock.return_value = 1036
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(request(**opts), (502, {"song": None, "display": display}))
+            self.assertEqual(request(HTTP_X_RECOGNITION_MODE="snapshot"), (200, display))
+            clock.return_value = 1051
+            renewed = request(**opts)[1]["display"]
+            self.assertNotEqual(display["captureId"], renewed["captureId"])
+            self.assertNotIn("firstMissId", renewed)
+            self.assertEqual(renewed["expiresAt"], 1141000)
+            self.assertEqual(identify.await_count, 4)
+
+    def test_incomplete_matched_track_is_not_a_valid_miss(self):
+        broken = {"matches": [{}], "track": {"title": "Title"}}
+        with patch.object(api, "sample", return_value=b"mp3"), \
+                patch.object(api.Shazam, "recognize", return_value=broken), self.assertLogs(level="WARNING"):
+            headers = {}
+            self.assertEqual(request(headers=headers), (502, None))
+            self.assertNotIn("X-Recognition-Miss", headers)
+
     def test_missing_or_invalid_server_secret_fails_closed(self):
         with patch.object(api, "lookup") as lookup:
             del os.environ["COJI_IDENTIFY_SECRET"]

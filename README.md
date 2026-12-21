@@ -99,7 +99,8 @@ inclusiv între două schimbări de piesă.
 
 La abonarea prin SSE, [serverul Node](server/liveTrack.ts) caută imediat
 rezultatul sau captura în curs pentru acel post, întâi local și apoi în
-cache-ul regional. Pentru o **captură nouă** așteaptă 5 secunde fără artist și
+cache-ul regional. Dacă ambele lipsesc și Redis este configurat, Node cere
+prin Python ultima piesă încă valabilă. Pentru o **captură nouă** așteaptă 5 secunde fără artist și
 titlu și, pe Vercel, încă până la 0,8 secunde pentru a decala instanțele.
 Verifică din nou cache-ul înainte să apeleze `POST /api/identify?station=…`.
 Browserul trimite doar ID-ul postului și primește piesa prin SSE, inclusiv
@@ -120,14 +121,16 @@ Browserul trimite doar ID-ul postului și primește piesa prin SSE, inclusiv
 - Datele postului au prioritate. Când apar, serverul oprește identificarea.
   Playerul șterge potrivirea salvată și schimbă pictograma, chiar dacă piesa
   e aceeași. Un bloc ICY gol nu șterge o piesă recunoscută.
-- Evenimentul SSE pentru o potrivire conține `artist`, `title`, `captureId`,
-  `source: "shazam"` și `validForMs`, timpul rămas din cache. În această
-  fereastră, serverul trimite piesa imediat unui nou ascultător pe aceeași
-  instanță. La **reîncărcare și redare** în aceeași filă, playerul o poate
-  restaura imediat din `sessionStorage`, fără să prelungească valabilitatea.
+- Un ascultător nou primește ultima piesă confirmată pentru postul respectiv,
+  inclusiv pe alt dispozitiv sau în timpul capturii următoare. Dacă Shazam
+  a confirmat-o acum 70 s, o mai poate vedea cel mult 20 s fără o reconfirmare.
+  Evenimentul SSE conține `artist`, `title`, `captureId`, `source: "shazam"`
+  și `displayForMs`, timpul de afișare rămas. `validForMs` indică separat cât
+  timp fila o poate restaura din `sessionStorage` la reîncărcare și redare.
+  Nici reîncărcarea, nici reconectarea nu reiau numărătoarea.
 - Dacă schimbi postul și **revii în 15 secunde**, playerul poate afișa din nou
-  piesa imediat ce pornește redarea, chiar dacă între timp a expirat cache-ul
-  serverului. Fila păstrează în memorie titlul fiecărui post, termenul inițial
+  piesa imediat ce pornește redarea, înainte de răspunsul serverului.
+  Fila păstrează în memorie titlul fiecărui post, termenul inițial
   de 90 de secunde și prima captură fără potrivire, dacă există. Revenirea
   nu confirmă din nou piesa. Reîncărcarea paginii șterge această memorie.
 - Pe **toate posturile**, playerul afișează imediat o piesă identificată de
@@ -138,10 +141,12 @@ Browserul trimite doar ID-ul postului și primește piesa prin SSE, inclusiv
   După **două capturi consecutive fără potrivire**, șterge piesa din player, titlul filei,
   comenzile media și cache-ul filei. Dacă postul transmite între timp un titlu,
   acesta are prioritate.
-- O captură finalizată fără potrivire (HTTP 200 cu `null`) primește un ID unic.
+- O captură finalizată fără potrivire (HTTP 200 cu rezultat gol) primește un ID unic.
   Python îl salvează în cache și îl transmite prin `X-Recognition-Miss`.
   Node trimite prin SSE `{"source":"shazam","matched":false,"missId":"…"}`.
-  La reconectare, același ID contează o singură dată în filă.
+  Titlul retransmis după prima ratare include `firstMissId`. Același ID
+  contează o singură dată. A doua ratare include `cleared: true`, astfel
+  încât și un client care a pierdut primul eveniment să șteargă titlul.
 - Metadatele goale, capturile în curs (`202`), erorile temporare și limitările
   (`429`) lasă numărătoarea neschimbată. Titlul Shazam expiră oricum după
   **90 de secunde** de la ultima confirmare. Afișarea nu prelungește cache-ul.
@@ -181,12 +186,14 @@ păstrează fragmentele audio.
 - Node trimite prin SSE o piesă încă valabilă. Respectă și un rezultat gol,
   o eroare temporară sau o pauză după un răspuns `429`, fără o nouă invocare Python.
   Dacă înregistrarea lipsește, a expirat sau nu poate fi citită, apelează Python.
-- Un rezultat se poate retransmite până la `until`, cel mult **15 secunde**
-  de la finalizarea capturii. Python comunică timpul rămas prin
-  `X-Recognition-Valid-For-Ms`. Următoarea captură poate începe la `nextAt`.
-  Între cele două termene, Node așteaptă fără să retransmită titlul sau ratarea.
-  Dacă primește o cerere în acest interval, Python răspunde cu `202` și timpul
-  rămas până la `nextAt`. Instanțele care au preluat o piesă din cache mai
+- Rezultatul unei capturi este reutilizabil până la `until`, cel mult **15 secunde**
+  de la finalizare. Python comunică timpul rămas prin `X-Recognition-Valid-For-Ms`.
+  Următoarea captură poate începe la `nextAt`. Între cele două termene,
+  Python răspunde cu `202` și timpul rămas până la `nextAt`. În modul intern
+  `X-Recognition-Mode: state`, Python include separat câmpul `display` cât
+  timp mai există un titlu de afișat sau o ștergere de comunicat. Termenul
+  `display.expiresAt` este exprimat în milisecunde de la epoca Unix.
+  Instanțele care au preluat o piesă din cache mai
   așteaptă 1,2–2 s pentru ca prima instanță să poată începe următoarea captură.
 - O captură în curs are un marcaj `202` timp de cel mult 26 de secunde.
   Node recitește cache-ul după cel mult 2 secunde. În același proces Python,
@@ -234,6 +241,14 @@ descrie varianta cu Redis local.
   Ultimul rezultat și ritmul postului rămân în Redis și în cache-ul regional
   până la 5 minute. După termenul următoarei capturi, `SET IFEQ` rezervă
   postul numai dacă înregistrarea anterioară este încă aceeași.
+- Aceeași cheie păstrează titlul, ID-ul confirmării, termenul de afișare
+  și prima ratare inclusiv pe durata rezervării. Termenul de afișare rămâne
+  limitat la 90 s, chiar dacă istoricul ritmului rămâne în Redis mai mult.
+  Când pornește un canal fără rezultat local sau regional valabil, Node
+  poate face un singur apel autentificat cu `X-Recognition-Mode: snapshot`.
+  Această citire consumă o invocare Python și un `GET` Redis, chiar și
+  dacă ascultătorul schimbă repede postul. Nu rezervă postul și nu apelează
+  Shazam. Ascultătorii aceluiași canal împart citirea.
 - Rezervarea expiră după 30 de secunde dacă procesul se oprește. Captura
   are o limită de 23 de secunde. La final, `SET IFEQ` înlocuiește rezervarea
   direct cu rezultatul doar dacă aparține încă acelui proces. Astfel, un
@@ -525,8 +540,9 @@ Cache-ul rămâne local. Testele nu trimit cereri la Shazam, Vercel sau posturi.
 - Opt ascultători pe patru posturi primesc câte două piese, în ordine diferită.
   Verificăm adresa audio, fiecare titlu din SSE, artistul și piesa din player, pictograma sursei,
   titlul filei și comenzile media.
-- Când al doilea browser deschide Pro-B în cele 15 secunde de valabilitate,
-  verificăm că primește aceeași piesă din cache fără o captură nouă.
+- Al doilea browser primește aceeași piesă pe Pro-B atât în primele 15 s,
+  cât și după această perioadă, în timpul următoarei capturi. Ambele
+  browsere afișează apoi piesa nouă fără o captură suplimentară.
 - La trecerea de pe Pro-B pe Vanilla timp de două secunde și înapoi,
   verificăm un singur apel Python și o singură identificare, atât când
   răspunsul sosește pe Vanilla, cât și când sosește după revenire.

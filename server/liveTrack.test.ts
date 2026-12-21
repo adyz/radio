@@ -48,6 +48,103 @@ afterEach(async () => {
 const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const match = () => Response.json(song, { headers: { 'Retry-After': '8' } });
 
+const shared = (remaining: number) => ({ song, captureId: 'original', expiresAt: Date.now() + remaining });
+
+it('replays the remaining 90s across a capture in progress and a cooldown, without a new lookup', async () => {
+  const display = shared(95_000);
+  const response = (status: number, retry: number) => Response.json({ song: status === 200 ? song : null, display }, {
+    status, headers: { 'X-Recognition-Display': '1', 'Retry-After': String(retry) },
+  });
+  let resolve!: (response: Response) => void;
+  const identify = vi.fn().mockResolvedValueOnce(response(200, 18))
+    .mockImplementationOnce(() => new Promise<Response>(done => { resolve = done; }));
+  const mobile = vi.fn(), desktop = vi.fn(), late = vi.fn();
+  const stop = subscribeLive(station, mobile, identify);
+  await advance(5000);
+  expect(mobile).toHaveBeenCalledWith({ ...recognized, captureId: 'original', validForMs: 15_000, displayForMs: 90_000 });
+  await advance(19_000);
+  const leave = subscribeLive(station, desktop, identify);
+  expect(desktop).toHaveBeenCalledWith({ ...recognized, captureId: 'original', validForMs: 0, displayForMs: 71_000 });
+  resolve(response(429, 120));
+  await advance(70_000);
+  const quit = subscribeLive(station, late, identify);
+  expect(late).toHaveBeenCalledWith({ ...recognized, captureId: 'original', validForMs: 0, displayForMs: 1000 });
+  await advance(1000);
+  const expired = vi.fn();
+  const close = subscribeLive(station, expired, identify);
+  expect(expired).not.toHaveBeenCalled();
+  expect(mobile).toHaveBeenCalledOnce();
+  expect(desktop).toHaveBeenCalledOnce();
+  expect(identify).toHaveBeenCalledTimes(2);
+  stop(); leave(); quit(); close();
+});
+
+it('shares the first missed capture with late listeners and propagates an explicit clear', async () => {
+  vi.stubEnv('VERCEL', '1');
+  const now = Date.now() / 1000;
+  const display = shared(70_000);
+  const missed = { ...display, firstMissId: 'capture-1' };
+  cache.get.mockResolvedValueOnce({ status: '200 OK', until: now - 5, nextAt: now + 1, song, display })
+    .mockResolvedValueOnce({ status: '202 Accepted', until: now + 23, display })
+    .mockResolvedValueOnce({ status: '200 OK', until: now + 6, song: null, display: missed, missId: 'capture-1' })
+    .mockResolvedValueOnce({ status: '429 Too Many Requests', until: now + 30, display: missed })
+    .mockResolvedValueOnce({ status: '200 OK', until: now + 38, song: null, missId: 'two',
+      display: { cleared: true, expiresAt: display.expiresAt, missId: 'two' } });
+  const mobile = vi.fn(), desktop = vi.fn(), identify = Object.assign(vi.fn(), { snapshot: vi.fn() });
+  const stop = subscribeLive(station, mobile, identify);
+  await advance(8000);
+  expect(mobile.mock.calls).toEqual([
+    [{ ...recognized, captureId: 'original', validForMs: 0, displayForMs: 70_000 }], [noMatch],
+  ]);
+  const leave = subscribeLive(station, desktop, identify);
+  expect(desktop).toHaveBeenCalledWith({ ...recognized, captureId: 'original', firstMissId: 'capture-1',
+    validForMs: 0, displayForMs: 62_000 });
+  await advance(24_000);
+  for (const listener of [mobile, desktop]) {
+    expect(listener).toHaveBeenLastCalledWith({ ...noMatch, missId: 'two', cleared: true });
+  }
+  expect(identify.snapshot).not.toHaveBeenCalled();
+  expect(identify).not.toHaveBeenCalled();
+  stop(); leave();
+});
+
+it('makes one read-only request on a cold channel, without delaying grace or exposing Redis to clients', async () => {
+  vi.stubEnv('COJI_IDENTIFY_SECRET', 'a'.repeat(64));
+  vi.stubEnv('VERCEL', '1');
+  vi.stubEnv('VERCEL_URL', 'build.example.com');
+  vi.stubEnv('REDIS_URL', 'rediss://private.example.com');
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json(shared(43_000))).mockResolvedValueOnce(match());
+  vi.stubGlobal('fetch', fetch);
+  const first = vi.fn(), second = vi.fn();
+  const a = subscribeLive(station, first, recognizer());
+  const b = subscribeLive(station, second, recognizer());
+  await advance(4999);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(fetch.mock.calls[0][1].headers.get('X-Recognition-Mode')).toBe('snapshot');
+  expect(fetch.mock.calls[0][1].body).toBeUndefined();
+  for (const listener of [first, second]) {
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ ...recognized, captureId: 'original', displayForMs: 43_000, validForMs: 0 });
+  }
+  await advance(1);
+  expect(fetch.mock.calls[1][1].headers.get('X-Recognition-Mode')).toBe('state');
+  a(); b();
+});
+
+it('ignores a late Redis read after broadcaster metadata arrived', async () => {
+  let resolve!: (response: Response) => void;
+  const snapshot = vi.fn(() => new Promise<Response>(done => { resolve = done; }));
+  const identify = Object.assign(vi.fn(), { snapshot });
+  const listener = vi.fn();
+  const stop = subscribeLive(station, listener, identify);
+  await advance(1);
+  radio.send(song);
+  resolve(Response.json(shared(30_000)));
+  await advance(6000);
+  expect(listener).toHaveBeenCalledExactlyOnceWith(song);
+  expect(identify).not.toHaveBeenCalled();
+  stop();
+});
+
 it('skips a new lookup on a short visit and instantly replays a warm regional match', async () => {
   vi.stubEnv('VERCEL', '1');
   const listener = vi.fn(), identify = vi.fn();

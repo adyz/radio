@@ -5,7 +5,7 @@ import type { RadioState } from './radioCore';
 import { parseStreamTitle, track, type RadioTrack } from './radioTrack';
 import { initSelector } from './selector';
 import { populateSongSearch } from './songSearch';
-import { getRecognition, saveRecognition } from './storage';
+import { getRecognition, saveRecognition, type Recognition } from './storage';
 
 const label = el('nowPlayingTrack');
 const title = el('trackTitle');
@@ -14,7 +14,6 @@ const trackSource = el('trackSource');
 const maxCacheMs = 15_000;
 const recognitionDisplayLimit = 90_000;
 const quickReturnMs = 15_000;
-type Recognition = { song: RadioTrack; until: number; captureId?: string; firstMissId?: string };
 const recentStations = new Map<string, { match: Recognition; returnUntil: number }>();
 let recognition: Recognition | undefined;
 let expiryTimer: number | undefined;
@@ -99,10 +98,6 @@ function showRecognition(match: Recognition) {
   display(match.song.title, match.song.artist, 'shazam');
 }
 
-function freshRecognition(song: RadioTrack, captureId?: string): Recognition {
-  return { song, captureId, until: Date.now() + recognitionDisplayLimit };
-}
-
 function showBroadcast(song: RadioTrack | null) {
   if (!song && recognition) return;
   clearRecognition();
@@ -138,19 +133,32 @@ function listen(id: string) {
     if (data?.source === 'shazam' && data.matched === false) {
       // Only a second distinct capture can clear the song. SSE may replay the first.
       if (!recognition || typeof data.missId !== 'string' || !data.missId) return;
-      recognition.firstMissId ??= data.missId;
-      if (recognition.firstMissId === data.missId) return;
+      if (!data.cleared && (!recognition.firstMissId || recognition.firstMissId === data.missId)) {
+        recognition.firstMissId = data.missId;
+        return saveRecognition(id, recognition);
+      }
       clearRecognition();
       saveRecognition(id, null);
       return display();
     }
     const song = track(station, data?.artist, data?.title);
     if (song && data.source === 'shazam') {
-      // Replaying the same capture on reconnect is not a new confirmation.
-      if (data.captureId && data.captureId === recognition?.captureId) return;
+      const remaining = data.displayForMs ?? recognitionDisplayLimit;
+      if (!Number.isFinite(remaining) || remaining <= 0 || remaining > recognitionDisplayLimit) return;
+      const now = Date.now();
+      const until = now + remaining;
+      // Reconnecting may reveal a first miss, but never extends either deadline.
+      if (recognition && data.captureId && data.captureId === recognition.captureId) {
+        recognition.firstMissId ??= data.firstMissId;
+        recognition.until = Math.min(recognition.until, until);
+        saveRecognition(id, recognition);
+        return showRecognition(recognition);
+      }
       const ttl = Number(data.validForMs);
-      if (ttl > 0 && ttl <= maxCacheMs) saveRecognition(id, song, ttl);
-      showRecognition(freshRecognition(song, data.captureId));
+      const cacheUntil = ttl > 0 && ttl <= maxCacheMs ? Math.min(until, now + ttl) : 0;
+      const match = { song, until, cacheUntil, captureId: data.captureId, firstMissId: data.firstMissId };
+      saveRecognition(id, match);
+      showRecognition(match);
     } else {
       showBroadcast(song);
     }
@@ -189,8 +197,8 @@ function sync() {
       // Returning to a station isn't another Shazam confirmation.
       showRecognition(recent.match);
     } else {
-      const cached = getRecognition(stations[radioSelect.selectedIndex], maxCacheMs);
-      if (cached) showRecognition(freshRecognition(cached));
+      const cached = getRecognition(stations[radioSelect.selectedIndex], maxCacheMs, recognitionDisplayLimit);
+      if (cached) showRecognition(cached);
       else display();
     }
   }

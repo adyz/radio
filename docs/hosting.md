@@ -160,12 +160,21 @@ Pe o singură gazdă de test poți porni Redis într-un terminal dedicat.
 redis-server --bind 127.0.0.1 --port 6379 --save "" --appendonly no
 ```
 
-În terminalul din care pornești procesele Python configurează conexiunea
-înainte de lansarea acestora.
+Configurează conexiunea în mediul serverelor Python și Node înainte de
+pornire. Pentru dezvoltare locală, rulează în ambele terminale
 
 ```sh
 export COJI_REDIS_URL=redis://127.0.0.1:6379/0
 ```
+
+Numai Python se conectează la Redis. Node detectează prezența variabilei
+și poate cere prin ruta internă autentificată ultima piesă confirmată,
+chiar în timp ce alt proces face o captură. Dacă variabila este setată
+doar în Python, rezervările rămân comune, dar un proces Node nou va
+aștepta verificarea obișnuită. Un titlu expiră la 90 s de la confirmare
+sau după două capturi distincte fără potrivire. Pentru verificare,
+deschide același post în alt browser la peste 15 s de la confirmare.
+La următoarea piesă, ambele ferestre trebuie să se actualizeze.
 
 Pe gazde diferite, folosește un singur server Redis accesibil printr-o
 rețea privată, autentificare și TLS (`rediss://`). Păstrează conexiunea în

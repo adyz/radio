@@ -185,6 +185,29 @@ test('keeps eight listeners on four stations isolated across two rounds of Shaza
 test.describe('a second listener on a warm cache', () => {
   test.use({ interval: 15 });
 
+  test('shares the song after 15s while the next capture is pending, then updates both browsers', async ({ browser, page, radio }) => {
+    test.setTimeout(45_000);
+    const second = await browser.newPage({ serviceWorkers: 'block' });
+    try {
+      const song = { artist: 'Artist', title: 'Pe mobil' };
+      const next = { artist: 'Alt artist', title: 'Piesa următoare' };
+      await listen(page, radio, pro);
+      radio.reply(pro, song);
+      await expectSong(page, pro, song);
+      await page.waitForTimeout(15_500);
+      await expect.poll(() => radio.captures).toEqual([pro.id, pro.id]);
+      const events = await listen(second, radio, pro);
+      await expect(second.locator('#trackTitle')).toHaveText(song.title, { timeout: 2000 });
+      await expectSong(second, pro, song);
+      radio.reply(pro, next);
+      await Promise.all([page, second].map(p => expectSong(p, pro, next)));
+      expect(events).toEqual([song, next]);
+      expect(radio.captures).toEqual([pro.id, pro.id]);
+    } finally {
+      await second.close();
+    }
+  });
+
   test('replays the same song to a new browser without a second capture', async ({ browser, page, radio }) => {
     const second = await browser.newPage({ serviceWorkers: 'block' });
     try {
@@ -259,7 +282,7 @@ test('accepts a tempo change and clears Pro-B only after two consecutive missed 
   radio.reply(pro, first);
   await expectSong(page, pro, first);
   const miss = { source: 'shazam', matched: false, missId: expect.any(String) };
-  expect(events).toEqual([first, miss, next, miss, miss, first]);
+  expect(events).toEqual([first, miss, next, miss, { ...miss, cleared: true }, first]);
   expect(events[3].missId).not.toBe(events[4].missId);
 });
 

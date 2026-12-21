@@ -107,7 +107,7 @@ async def identify(station, audio=None):
         track = result["track"]
         artist, title = track.get("subtitle"), track.get("title")
         if not all(isinstance(s, str) and 0 < len(s.strip()) <= 240 for s in (artist, title)):
-            return None
+            raise ValueError("Invalid matched track")
         return {"artist": artist.strip(), "title": title.strip()}
 
 
@@ -119,6 +119,7 @@ recent = {}  # One record per station, also used if the regional cache is unavai
 INTERVAL = 18
 REPEAT_INTERVAL = 22
 REPLAY_SECONDS = 15
+DISPLAY_SECONDS = 90
 ERROR_RETRY = 15
 RECOVERY_SUCCESSES = 10
 HISTORY_SECONDS = 300
@@ -145,30 +146,73 @@ def redis_key(station):
 
 
 def deadline(entry):
-    # A previous match can become too old to replay before we may sample again.
+    # Capture pacing is independent of the last confirmed title.
     return entry.get("nextAt", entry.get("until", 0))
 
 
+def current_display(entry, now):
+    display = entry.get("display")
+    if (isinstance(display, dict) and isinstance(display.get("expiresAt"), int)
+            and 0 < display["expiresAt"] - now * 1000 <= DISPLAY_SECONDS * 1000):
+        return display
+
+
+def update_display(previous, result, now):
+    # Only a new match can advance the deadline. Keep the second miss as
+    # an explicit clear for a reconnecting listener who missed the first.
+    display = current_display(previous, now)
+    if result.get("captureId"):
+        display = {"song": result["song"], "captureId": result["captureId"],
+                   "expiresAt": int((now + DISPLAY_SECONDS) * 1000)}
+    elif display and not display.get("cleared") and (miss := result.get("missId")):
+        if display.get("firstMissId", miss) == miss:
+            display = {**display, "firstMissId": miss}
+        else:
+            display = {"cleared": True, "missId": miss, "expiresAt": display["expiresAt"]}
+    if display:
+        result["display"] = display
+
+
+def snapshot(station):
+    # No capture lock, reservation, audio, or change to the retry schedule.
+    client = shared_redis()
+    if client is not None:
+        entry = json.loads(client.get(redis_key(station)) or "{}")
+    else:
+        entry = cache.get(station) or recent.get(station, {})
+    return current_display(entry, time.time())
+
+
 def reserve(client, key, pending, previous, started):
+    def lease(entry):
+        # A listener can arrive while a different worker is sampling.
+        # Copy only the state belonging to the record we actually replace.
+        marker = pending.copy()
+        update_display(entry, marker, started)
+        return json.dumps(marker)
+
     # Reuse the exact previous record as a compare-and-set token on warm
     # workers. The usual cycle still needs just one claim and one publish.
     if previous and "owner" not in previous and deadline(previous) <= started:
-        if client.execute_command("SET", key, pending, "IFEQ", json.dumps(previous, sort_keys=True),
+        token = lease(previous)
+        if client.execute_command("SET", key, token, "IFEQ", json.dumps(previous, sort_keys=True),
                                   "EX", LEASE_SECONDS):
-            return True, previous
+            return token, previous
 
     # A cold worker (or a race) must read the authoritative history. Only
     # replace an expired result if it hasn't changed since SET NX GET.
-    existing = client.set(key, pending, nx=True, get=True, ex=LEASE_SECONDS)
+    token = json.dumps(pending)
+    existing = client.set(key, token, nx=True, get=True, ex=LEASE_SECONDS)
     if existing is None:
-        return True, {}
+        return token, {}
     entry = json.loads(existing)
     if deadline(entry) > started:
-        return False, entry
-    if "owner" not in entry and client.execute_command("SET", key, pending, "IFEQ", existing,
+        return None, entry
+    token = lease(entry)
+    if "owner" not in entry and client.execute_command("SET", key, token, "IFEQ", existing,
                                                       "EX", LEASE_SECONDS):
-        return True, entry
-    return False, {"status": "202 Accepted", "until": time.time() + PENDING_POLL}
+        return token, entry
+    return None, {"status": "202 Accepted", "until": time.time() + PENDING_POLL}
 
 
 def publish_if_owner(client, key, pending, result):
@@ -220,9 +264,9 @@ def lookup(station, audio=None):
         try:
             client = shared_redis()
             if client is not None:
-                key, lease = redis_key(station), json.dumps(pending)
-                claimed, existing = reserve(client, key, lease, previous, started)
-                if not claimed:
+                key = redis_key(station)
+                lease, existing = reserve(client, key, pending, previous, started)
+                if not lease:
                     print(f"radio station={station} redis=hit status={existing['status'][:3]}", flush=True)
                     # The owner updates its regional marker. A follower must
                     # not replace a just-published result with a stale 202.
@@ -230,6 +274,9 @@ def lookup(station, audio=None):
                         recent[station] = existing
                     return existing, "hit"
                 previous = existing
+                pending = json.loads(lease)
+            else:
+                update_display(previous, pending, started)
         except (RedisError, ValueError, TypeError, KeyError, OSError) as error:
             return redis_unavailable(station, error)
 
@@ -261,6 +308,7 @@ def lookup(station, audio=None):
                     result[field] = previous[field]
 
         result["recordedAt"] = time.time()
+        update_display(previous, result, result["recordedAt"])
         if client is not None:
             try:
                 if not publish_if_owner(client, key, lease, result):
@@ -293,7 +341,7 @@ def requested_station(environ):
 
 def app(environ, start_response):
     headers = [("Cache-Control", "no-store"), ("Content-Type", "application/json")]
-    song = None
+    body = None
     if environ["REQUEST_METHOD"] != "POST":
         status = "405 Method Not Allowed"
         headers.append(("Allow", "POST"))
@@ -301,6 +349,14 @@ def app(environ, start_response):
         status = "403 Forbidden"
     elif (station := requested_station(environ)) is None:
         status = "400 Bad Request"
+    elif environ.get("HTTP_X_RECOGNITION_MODE") == "snapshot":
+        try:
+            body = snapshot(station)
+            status = "200 OK"
+            print(f"radio station={station} snapshot={'hit' if body else 'empty'}", flush=True)
+        except (RedisError, ValueError, TypeError, KeyError, OSError) as error:
+            logging.warning("Snapshot unavailable for %s (%s)", station, type(error).__name__)
+            status = "503 Service Unavailable"
     else:
         try:
             audio = buffered_sample(environ)
@@ -322,8 +378,12 @@ def app(environ, start_response):
                     headers.append(("X-Recognition-Id", result["captureId"]))
                 if "missId" in result:
                     headers.append(("X-Recognition-Miss", result["missId"]))
+        body = song
+        if environ.get("HTTP_X_RECOGNITION_MODE") == "state" and (display := current_display(result, now)):
+            headers.append(("X-Recognition-Display", "1"))
+            body = {"song": song, "display": display}
     start_response(status, headers)
-    return [json.dumps(song).encode()]
+    return [json.dumps(body).encode()]
 
 
 if __name__ == "__main__":
