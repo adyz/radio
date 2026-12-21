@@ -67,7 +67,8 @@ it('compares both sources independently and shares their latest results on one c
   const first = vi.fn(), second = vi.fn();
   const a = subscribeLive(station, first, identify);
   radio.send(feed);
-  await advance(5000);
+  expect(first.mock.calls).toEqual([[feed]]);
+  await advance(0);
   expect(first.mock.calls).toEqual([[feed], [{ ...recognized, validForMs: 8000 }]]);
   await advance(1000);
   const b = subscribeLive(station, second, identify);
@@ -81,6 +82,35 @@ it('compares both sources independently and shares their latest results on one c
   await advance(65_000);
   expect(identify).toHaveBeenCalledTimes(2);
   expect(radio.stop).toHaveBeenCalledOnce();
+});
+
+it('shows a cached recognition immediately in the preview and keeps it when the radio title arrives', async () => {
+  vi.stubEnv('VERCEL', '1');
+  vi.stubEnv('VERCEL_ENV', 'preview');
+  vi.stubEnv('VERCEL_GIT_COMMIT_REF', 'codex/compare-radio-shazam');
+  const measured = { ...song, timeskew: 0.048, frequencyskew: -0.003 };
+  cache.get.mockResolvedValue({ status: '200 OK', song: measured, until: Date.now() / 1000 + 2 });
+  const first = vi.fn(), late = vi.fn(), identify = vi.fn();
+  const a = subscribeLive(station, first, identify);
+  await advance(0);
+  expect(first).toHaveBeenCalledWith({ ...measured, source: 'shazam', validForMs: 2000 });
+  radio.send(song);
+  expect(first).toHaveBeenLastCalledWith(song);
+  await advance(500);
+  const b = subscribeLive(station, late, identify);
+  expect(late.mock.calls).toEqual([[song], [{ ...measured, source: 'shazam', validForMs: 1500 }]]);
+  expect(identify).not.toHaveBeenCalled();
+  a();
+  b();
+});
+
+it('leaves measurements out of normal SSE events', async () => {
+  const listener = vi.fn();
+  const stop = subscribeLive(station, listener, async () =>
+    Response.json({ ...song, timeskew: 0.04, frequencyskew: 0 }, { headers: { 'Retry-After': '8' } }));
+  await advance(5000);
+  expect(listener.mock.calls).toEqual([[{ ...recognized, validForMs: 8000 }]]);
+  stop();
 });
 
 it('shares a single lookup per station, replays only the remaining cache time and stops on last close', async () => {

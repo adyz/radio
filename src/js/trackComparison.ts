@@ -1,5 +1,5 @@
 import { el } from './dom';
-import { compareTrackText, type RadioTrack } from './radioTrack';
+import { compareTrackText, type RadioTrack, type RecognizedTrack } from './radioTrack';
 import { updatePlayingTrack } from './mediaSession';
 
 function column(id: string) {
@@ -28,19 +28,29 @@ export function createComparison() {
   el('trackSlot').toggleAttribute('data-compare', true);
   const panel = el('trackComparison');
   const result = el('comparisonResult');
+  const diagnostics = el('shazamDiagnostics');
+  const percent = new Intl.NumberFormat('ro-RO', {
+    style: 'percent', signDisplay: 'exceptZero', maximumFractionDigits: 3,
+  });
+  const format = (value?: number) => value === undefined ? '—' : percent.format(value);
   const radio = column('compareRadio');
   const shazam = column('compareShazam');
   return {
     radio: radio.button,
     shazam: shazam.button,
-    render(active: boolean, broadcast: RadioTrack | undefined, match: RadioTrack | undefined, status: string) {
-      panel.hidden = !active;
+    render(active: boolean, loading: boolean, broadcast: RadioTrack | undefined, match: RecognizedTrack | undefined, status: string) {
+      panel.hidden = !active || (loading && !broadcast && !match);
+      panel.toggleAttribute('data-loading', loading);
       radio.render(active ? broadcast : undefined, broadcast ? '' : 'Fără titlu');
       shazam.render(active ? match : undefined, status);
       const verdict = active && broadcast && match && !status ? compareTrackText(broadcast, match) : '';
       if (result.textContent !== verdict) result.textContent = verdict;
       result.toggleAttribute('data-match', verdict === 'Coincid');
-      if (active) {
+      // Reconfirmations can change the measurements without changing the song.
+      const info = active && match
+        ? `Tempo ${format(match.timeskew)} · Frecvență ${format(match.frequencyskew)}` : '';
+      if (diagnostics.textContent !== info) diagnostics.textContent = info;
+      if (active && !loading) {
         const primary = broadcast ?? match;
         updatePlayingTrack(primary?.title ?? '', primary?.artist ?? '');
       }

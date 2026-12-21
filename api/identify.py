@@ -9,7 +9,7 @@ import secrets
 import ssl
 import threading
 import time
-from math import ceil
+from math import ceil, isfinite
 from pathlib import Path
 from urllib.parse import parse_qs
 from uuid import uuid4
@@ -78,7 +78,16 @@ async def identify(station):
         artist, title = track.get("subtitle"), track.get("title")
         if not all(isinstance(s, str) and 0 < len(s.strip()) <= 240 for s in (artist, title)):
             return None
-        return {"artist": artist.strip(), "title": title.strip()}
+        song = {"artist": artist.strip(), "title": title.strip()}
+        # Shazam's track describes the first match. These optional measurements
+        # accompany it through the internal cache and never decide acceptance.
+        first = result["matches"][0]
+        if isinstance(first, dict):
+            for name in ("timeskew", "frequencyskew"):
+                value = first.get(name)
+                if type(value) is int or (type(value) is float and isfinite(value)):
+                    song[name] = value
+        return song
 
 
 # One lock per station on this worker. Other workers in the same Vercel

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { track, type RadioTrack, type Station } from '../src/js/radioTrack.js';
+import { recognizedTrack, type RecognizedTrack, type RadioTrack, type Station } from '../src/js/radioTrack.js';
 import { subscribe } from './nowPlaying.js';
 import { readRecognition } from './recognitionCache.js';
 import { compareTracks } from './trackComparison.js';
@@ -13,7 +13,7 @@ const interval = 15_000;
 const followerDelay = 1200;
 type RecognitionMiss = { source: 'shazam'; matched: false; missId: string };
 type RecognitionStatus = { source: 'shazam'; status: 'limited' | 'unavailable' };
-type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number }) | RecognitionMiss | RecognitionStatus;
+type LiveTrack = (RecognizedTrack & { source?: 'shazam'; validForMs?: number }) | RecognitionMiss | RecognitionStatus;
 type Listener = (song: LiveTrack | null) => void;
 type Identify = (station: Station, signal: AbortSignal) => Promise<Response>;
 
@@ -53,7 +53,7 @@ class LiveChannel {
   private stopRadio: () => void;
   private recognition?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
-  private latest?: RadioTrack | RecognitionMiss | null;
+  private latest?: RecognizedTrack | RecognitionMiss | null;
   private freshUntil = 0;
 
   constructor(private station: Station) {
@@ -87,11 +87,11 @@ class LiveChannel {
     // validated public track fields, never the upstream payload or audio.
     const match = status === 200 ? ` match=${!!song}` : '';
     const detail = song && this.station.id === 'radio-pro-b-romania'
-      ? ` track=${JSON.stringify(song)}` : '';
+      ? ` track=${JSON.stringify({ artist: song.artist, title: song.title })}` : '';
     this.log(`${origin} status=${status}${match}${detail}`);
   }
 
-  private publishRecognition(song: RadioTrack | null | undefined, validForMs: number, missId?: string) {
+  private publishRecognition(song: RecognizedTrack | null | undefined, validForMs: number, missId?: string) {
     // Only completed captures have a song or a stable miss ID.
     if (song) this.publish(song, validForMs);
     else if (song === null && missId) this.publish({ source: 'shazam', matched: false, missId }, validForMs);
@@ -104,7 +104,7 @@ class LiveChannel {
     }
   }
 
-  private publish(song: RadioTrack | RecognitionMiss | null, validForMs = 0) {
+  private publish(song: RecognizedTrack | RecognitionMiss | null, validForMs = 0) {
     this.latest = song;
     this.freshUntil = validForMs ? Date.now() + validForMs : 0;
     for (const listener of this.listeners.keys()) this.replay(listener);
@@ -122,7 +122,9 @@ class LiveChannel {
   private startRecognition() {
     if (this.recognition) return;
     this.recognition = new AbortController();
-    this.schedule(this.recognition.signal, 5000 + this.stagger);
+    // The comparison always needs both sources, so there's no reason to
+    // wait for the station before looking up the first recognition.
+    this.schedule(this.recognition.signal, (this.compare ? 0 : 5000) + this.stagger);
   }
 
   private stopRecognition() {
@@ -136,7 +138,7 @@ class LiveChannel {
   }
 
   private async follow(signal: AbortSignal) {
-    const cached = await readRecognition(this.station).catch(() => {
+    const cached = await readRecognition(this.station, this.compare).catch(() => {
       this.log('cache=error');
     });
     if (signal.aborted) return;
@@ -153,7 +155,7 @@ class LiveChannel {
     if (!identify) return;
     this.log('python=start');
     const started = Date.now();
-    let song: RadioTrack | null | undefined;
+    let song: RecognizedTrack | null | undefined;
     let missId: string | undefined;
     let retryAfter = 0;
     let responseStatus = 0;
@@ -169,7 +171,7 @@ class LiveChannel {
       if (response.status === 200) {
         missId = response.headers.get('X-Recognition-Miss') ?? undefined;
         const data = await response.json();
-        song = data === null ? null : track(this.station, data?.artist, data?.title) ?? undefined;
+        song = data === null ? null : recognizedTrack(this.station, data, this.compare) ?? undefined;
       } else {
         await response.body?.cancel();
       }

@@ -2,6 +2,7 @@ import type stations from '../stations.json';
 
 export type Station = (typeof stations)[number];
 export type RadioTrack = { title: string; artist: string };
+export type RecognizedTrack = RadioTrack & { timeskew?: number; frequencyskew?: number };
 
 // These public feeds also allow the browser to request the current artwork.
 export const artworkFeeds: Record<string, string> = {
@@ -50,6 +51,20 @@ export function track(station: Station, artist: unknown, title: unknown): RadioT
     const id = key(part);
     if (!id || part.length > 240 || id === brand || id === brand + 'live' ||
         placeholders.has(id) || /%packet|www\.|:\/\//i.test(part)) return null;
+  }
+  return song;
+}
+
+// Use the same validation for Python, a shared cache entry, SSE and the tab cache.
+export function recognizedTrack(station: Station, data: unknown, diagnostics: boolean): RecognizedTrack | null {
+  if (!data || typeof data !== 'object') return null;
+  const fields = data as Record<string, unknown>;
+  const song: RecognizedTrack | null = track(station, fields.artist, fields.title);
+  if (song && diagnostics) {
+    for (const name of ['timeskew', 'frequencyskew'] as const) {
+      const value = fields[name];
+      if (typeof value === 'number' && Number.isFinite(value)) song[name] = value;
+    }
   }
   return song;
 }

@@ -131,12 +131,19 @@
 
   #trackSlot {
     @apply h-[76px] px-4;
-    &[data-compare] { @apply h-[158px] px-2; }
+    &[data-compare] { @apply h-[178px] px-2; }
+    &:has(#trackComparison[data-loading]:not([hidden])) #loadingMsg {
+      @apply self-end mb-5;
+    }
   }
 
   #trackComparison:not([hidden]) {
     @apply grid grid-cols-2 text-Logo;
+    &[data-loading] :is(#comparisonResult, #shazamDiagnostics) { visibility: hidden; }
     #compareRadio { @apply border-r border-Brown/20; }
+    #shazamDiagnostics {
+      @apply col-span-2 h-5 text-[11px] leading-4 text-Brown/80 tabular-nums;
+    }
     #comparisonResult {
       @apply col-span-2 mt-2 h-5 text-xs font-semibold text-Brown;
       &[data-match] { color: var(--color-LogoLeg); }

@@ -2,7 +2,7 @@ import stations from '../stations.json';
 import { el, radioSelect } from './dom';
 import { updatePlayingTrack } from './mediaSession';
 import type { RadioState } from './radioCore';
-import { parseStreamTitle, track, type RadioTrack } from './radioTrack';
+import { parseStreamTitle, recognizedTrack, track, type RadioTrack, type RecognizedTrack } from './radioTrack';
 import { initSelector } from './selector';
 import { populateSongSearch } from './songSearch';
 import { getRecognition, saveRecognition } from './storage';
@@ -18,11 +18,12 @@ let shazamStatus = '';
 const maxCacheMs = 15_000;
 const recognitionDisplayLimit = 90_000;
 const quickReturnMs = 15_000;
-type Recognition = { song: RadioTrack; until: number; firstMissId?: string };
+type Recognition = { song: RecognizedTrack; until: number; firstMissId?: string };
 const recentStations = new Map<string, { match: Recognition; returnUntil: number }>();
 let recognition: Recognition | undefined;
 let expiryTimer: number | undefined;
-let playingId: string | undefined;
+let activeStationId: string | undefined;
+let loading = false;
 let events: EventSource | undefined;
 let timer: number | undefined;
 let channel: MessagePort | undefined;
@@ -50,7 +51,7 @@ export function prepareStream(url: string) {
     const next = event.data === null ? null : parseStreamTitle(station, event.data);
     if (!next && streamSong === null) return;
     streamSong = next;
-    if (playingId === station.id) {
+    if (activeStationId === station.id) {
       if (comparison) renderComparison();
       else sync();
     }
@@ -79,7 +80,7 @@ function fitLines() {
 }
 
 function renderComparison() {
-  comparison?.render(Boolean(playingId && navigator.onLine), streamSong ?? broadcast ?? undefined,
+  comparison?.render(Boolean(activeStationId && navigator.onLine), loading, streamSong ?? broadcast ?? undefined,
     recognition?.song, shazamStatus);
 }
 
@@ -92,7 +93,7 @@ function display(songTitle = '', songArtist = '', source: 'radio' | 'shazam' = '
   trackSource.dataset.source = source;
   trackSource.title = source === 'shazam' ? 'Piesă identificată cu Shazam' : 'Titlu transmis de post';
   trackSource.setAttribute('aria-label', trackSource.title);
-  if (playingId) updatePlayingTrack(songTitle, songArtist);
+  if (activeStationId) updatePlayingTrack(songTitle, songArtist);
   fitLines();
 }
 
@@ -114,7 +115,7 @@ function showRecognition(match: Recognition, restored = false) {
   display(match.song.title, match.song.artist, 'shazam');
 }
 
-function freshRecognition(song: RadioTrack): Recognition {
+function freshRecognition(song: RecognizedTrack): Recognition {
   return { song, until: Date.now() + recognitionDisplayLimit };
 }
 
@@ -125,7 +126,7 @@ function showBroadcast(song: RadioTrack | null) {
   }
   if (!song && recognition) return;
   clearRecognition();
-  if (playingId && song) saveRecognition(playingId, null);
+  if (activeStationId && song) saveRecognition(activeStationId, null);
   display(song?.title, song?.artist);
 }
 
@@ -134,13 +135,13 @@ initSelector(el('songSearch'), triggers, trigger => {
   if (comparison) {
     const radio = trigger === comparison.radio;
     const song = radio ? streamSong ?? broadcast : recognition?.song;
-    if (!playingId || !song) return;
-    void populateSongSearch(radio ? playingId : undefined, song);
+    if (!activeStationId || !song) return;
+    void populateSongSearch(radio ? activeStationId : undefined, song);
     return el('searchSpotify');
   }
-  if (playingId && title.textContent && artist.textContent) {
+  if (activeStationId && title.textContent && artist.textContent) {
     // The station's artwork feed has no entry for a song identified by Shazam.
-    const station = trackSource.dataset.source === 'shazam' ? undefined : playingId;
+    const station = trackSource.dataset.source === 'shazam' ? undefined : activeStationId;
     void populateSongSearch(station, { title: title.textContent, artist: artist.textContent });
     return el('searchSpotify');
   }
@@ -180,14 +181,14 @@ function listen(id: string) {
       saveRecognition(id, null);
       return display();
     }
-    const song = track(station, data?.artist, data?.title);
     if (data?.source === 'shazam') {
+      const song = recognizedTrack(station, data, Boolean(comparison));
       if (!song) return;
       const ttl = Number(data.validForMs);
-      if (ttl > 0 && ttl <= maxCacheMs) saveRecognition(id, song, ttl);
       showRecognition(freshRecognition(song));
+      if (ttl > 0 && ttl <= maxCacheMs) saveRecognition(id, song, ttl);
     } else {
-      showBroadcast(song);
+      showBroadcast(track(station, data?.artist, data?.title));
     }
   };
   source.onerror = () => {
@@ -211,7 +212,7 @@ function sync() {
   events = undefined;
   broadcast = null;
   shazamStatus = 'Se identifică…';
-  const id = playingId;
+  const id = activeStationId;
   if (!id || !navigator.onLine) {
     clearRecognition();
     return display();
@@ -226,7 +227,7 @@ function sync() {
       // Returning to a station isn't another Shazam confirmation.
       showRecognition(recent.match, true);
     } else {
-      const cached = getRecognition(stations[radioSelect.selectedIndex], maxCacheMs);
+      const cached = getRecognition(stations[radioSelect.selectedIndex], maxCacheMs, Boolean(comparison));
       if (cached) showRecognition(freshRecognition(cached), true);
       else display();
     }
@@ -240,18 +241,26 @@ export function updateNowPlaying(state: RadioState) {
   // Retry a failed stream using the native player, even if the worker is active.
   if (state === 'retrying' || state === 'error') retryStation = selected;
   if (state === 'idle') retryStation = undefined;
-  const id = state === 'playing' ? selected : undefined;
-  if (id === playingId) return;
+  // Start metadata alongside the audio connection in the experiment. Keep the
+  // same subscription when playback starts, including any title already shown.
+  loading = Boolean(comparison && state === 'loading');
+  const id = state === 'playing' || loading ? selected : undefined;
+  if (id === activeStationId) {
+    if (comparison && id) renderComparison();
+    return;
+  }
+  // The machine selects the new station before prepareStream closes the old port.
+  if (loading) streamSong = null;
   // The lookup cache can expire while the last confirmed song is still on screen.
   // Remember it only for short station switches in this page, never across reloads.
-  if (playingId && playingId !== selected && recognition) {
-    recentStations.set(playingId, {
+  if (activeStationId && activeStationId !== selected && recognition) {
+    recentStations.set(activeStationId, {
       match: recognition,
       returnUntil: Math.min(recognition.until, Date.now() + quickReturnMs),
     });
   }
   clearRecognition();
-  playingId = id;
+  activeStationId = id;
   sync();
 }
 

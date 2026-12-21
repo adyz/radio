@@ -51,9 +51,9 @@ const test = base.extend({
       await app.listen();
       await use({
         url: app.resolvedUrls.local[0], captures,
-        reply(station, song, skew = 0) {
+        reply(station, song, skew = 0, frequency = 0) {
           const answer = song ? {
-            matches: [{ timeskew: skew, frequencyskew: 0 }],
+            matches: [{ timeskew: skew, frequencyskew: frequency }],
             track: { subtitle: song.artist, title: song.title },
           } : { matches: [] };
           child.stdin.write(JSON.stringify([station.id, answer]) + '\n');
@@ -196,13 +196,49 @@ test('uses broadcaster metadata on Europa FM while only Pro-B needs Shazam', asy
 test.describe('Radio and Shazam comparison', () => {
   test.use({ compare: true, interval: 15 });
 
+  test('shows the radio title before audio is ready and reuses the same SSE connection', async ({ page, radio }) => {
+    const europa = catalog.find(station => station.id === 'europa-fm');
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const requests = [];
+    page.on('request', request => {
+      if (request.resourceType() === 'eventsource') requests.push(request.url());
+    });
+    await page.route(/^https:/, async route => {
+      if (route.request().url() !== europa.url) return route.abort();
+      await held;
+      return route.fulfill({ contentType: 'audio/mpeg', body: audio });
+    });
+    await page.goto(radio.url);
+    await page.locator('#nextButton').click();
+    try {
+      await expect(page.locator('#compareRadio .source-title')).toHaveText('De la post');
+      await expect(page.locator('#stopButton')).toBeVisible();
+      await expect(page).toHaveTitle(/Se încarcă.*Europa FM/);
+      await expect(page.locator('#loadingMsg')).toBeVisible();
+      const radioBox = await page.locator('#compareRadio').boundingBox();
+      expect(radioBox.y + radioBox.height).toBeLessThan((await page.locator('#loadingMsg').boundingBox()).y);
+    } finally {
+      release();
+    }
+    await expect(page.locator('#pauseButton')).toBeVisible();
+    await expect(page).toHaveTitle('Europa FM | Europa – De la post');
+    expect(requests).toHaveLength(1);
+    radio.reply(europa, null);
+  });
+
   test('keeps Shazam running beside a live radio title and searches either song', async ({ page, radio }) => {
     const europa = catalog.find(station => station.id === 'europa-fm');
     const events = await listen(page, radio, europa);
     const song = { artist: 'DJ', title: 'Remix' };
-    radio.reply(europa, song);
+    // Hold back Shazam until the real radio path has already rendered the title.
     await expect(page.locator('#compareRadio')).toContainText('De la post');
+    await expect(page.locator('#compareShazam')).toBeDisabled();
+    await expect(page).toHaveTitle('Europa FM | Europa – De la post');
+    await expect.poll(() => radio.captures, { timeout: 3500 }).toEqual([europa.id]);
+    radio.reply(europa, song, 0.04842758, -0.00273484);
     await expect(page.locator('#compareShazam')).toContainText('Remix', { timeout: 15_000 });
+    await expect(page.locator('#shazamDiagnostics')).toHaveText(/Tempo \+4,843\s*% · Frecvență -0,273\s*%/);
     await expect(page.locator('#comparisonResult')).toHaveText('Titluri diferite');
     await expect(page).toHaveTitle('Europa FM | Europa – De la post');
     expect(events).toEqual([{ artist: 'Europa', title: 'De la post' }, song]);
@@ -214,6 +250,22 @@ test.describe('Radio and Shazam comparison', () => {
     }
     await page.locator('#pauseButton').click();
     await expect(page.locator('#trackComparison')).toBeHidden();
+  });
+
+  test('shows the first available title and restores Shazam diagnostics on a quick return', async ({ page, radio }) => {
+    await listen(page, radio, pro);
+    radio.reply(pro, { artist: 'A', title: 'Pro-B remix' }, 0, 0.013);
+    const info = page.locator('#shazamDiagnostics');
+    await expect(page).toHaveTitle('Radio Pro-B România | A – Pro-B remix');
+    await expect(info).toHaveText(/Tempo 0\s*% · Frecvență \+1,3\s*%/);
+    await tune(page, catalog.find(s => s.id === 'europa-fm'));
+    await expect(page.locator('#compareRadio')).toContainText('De la post');
+    await expect(info).toBeEmpty();
+    await tune(page, pro);
+    await expect(page.locator('#compareShazam')).toContainText('Pro-B remix', { timeout: 1000 });
+    await expect(info).toHaveText(/Tempo 0\s*% · Frecvență \+1,3\s*%/);
+    await expect(page.locator('#compareRadio')).toBeDisabled();
+    await expect(page.locator('#comparisonResult')).toBeEmpty();
   });
 
   test('keeps the columns separate across the whole catalog on a small screen', async ({ page, radio }) => {
@@ -235,6 +287,7 @@ test.describe('Radio and Shazam comparison', () => {
     for (const [index, station] of catalog.entries()) {
       if (index) await page.locator('#nextButton').click();
       await page.waitForFunction(id => window.sources.at(-1)?.station === id, station.id, { timeout: 5000 });
+      await expect(page.locator('#pauseButton')).toBeVisible();
       await expect(left).toBeDisabled();
       await expect(right).toBeDisabled();
       await page.evaluate(id => {
@@ -257,6 +310,12 @@ test.describe('Radio and Shazam comparison', () => {
       source.send({ artist: 'NOI', title: 'In Oras', source: 'shazam', validForMs: 1000 });
     });
     await expect(page.locator('#comparisonResult')).toHaveText('Coincid');
+    await expect(page.locator('#shazamDiagnostics')).toHaveText('Tempo — · Frecvență —');
+    await page.evaluate(() => window.sources.at(-1).send({
+      artist: 'NOI', title: 'In Oras', source: 'shazam', timeskew: -0.05, frequencyskew: 0,
+    }));
+    await expect(page.locator('#shazamDiagnostics')).toHaveText(/Tempo -5\s*% · Frecvență 0\s*%/);
+    await expect(page.locator('#comparisonResult')).toHaveText('Coincid');
     const result = await page.locator('#comparisonResult').boundingBox();
     expect(result.y + result.height).toBeLessThan((await page.locator('#pauseButton').boundingBox()).y);
     await expect(left.locator('.source-status')).toHaveText(/\d+:\d+:\d+/);
@@ -266,6 +325,7 @@ test.describe('Radio and Shazam comparison', () => {
       source.send({ source: 'shazam', matched: false, missId: 'two' });
     });
     await expect(right).toContainText('Fără potrivire');
+    await expect(page.locator('#shazamDiagnostics')).toBeEmpty();
     await expect(left).toBeEnabled();
     await expect(page).toHaveTitle('FIP Radio France | Noi – În oraș!');
     await expect(page.locator('#comparisonResult')).toBeEmpty();

@@ -109,8 +109,17 @@ potrivește doar unul dintre câmpuri, interfața îl indică. Comparația
 folosește textul afișat și nu stabilește dacă înregistrările sunt identice.
 O identificare veche marcată „Ultima potrivire” nu intră în comparație.
 
-În acest mod, conexiunea SSE rămâne deschisă și când browserul citește
-titlurile ICY direct. Recunoașterea poate consuma mai multe invocări Python.
+„Tempo” și „Frecvență” arată în procente valorile `timeskew` și
+`frequencyskew` din prima potrivire Shazam. O valoare absentă apare ca
+„—”. Sunt informații de diagnostic. Ele nu modifică acceptarea piesei,
+prioritatea surselor sau momentul afișării.
+
+În acest mod, playerul pornește SSE în paralel cu încărcarea audio și afișează
+fiecare titlu imediat ce ajunge. Conexiunea continuă după pornirea redării,
+inclusiv când browserul citește titlurile ICY direct. Prima verificare Shazam
+sare peste așteptarea de 5 secunde, dar păstrează decalajul de până la 0,8
+secunde între instanțe, cache-ul comun și pauzele la limitare. Schimbarea
+rapidă a posturilor poate consuma mai multe invocări Python.
 Pentru testare locală, pornește serviciul Python conform
 [ghidului de găzduire](docs/hosting.md) și rulează `COJI_COMPARE_TRACKS=1 npm run dev`
 cu același secret în ambele procese. Producția folosește regulile de mai jos.
