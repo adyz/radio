@@ -97,7 +97,7 @@ class Identify(unittest.TestCase):
                 self.assertEqual(request(query="station=" + station)[1]["title"], station)
             self.assertEqual(lookup.await_count, 2)
 
-    def test_shared_match_without_diagnostics_returns_only_the_artist_and_title(self):
+    def test_shared_match_returns_only_the_artist_and_title(self):
         result = {"matches": [{}], "track": {"title": " Piesa ", "subtitle": "Artist", "key": "123"}}
         with patch.object(api, "sample", return_value=b"mp3") as sample, \
                 patch.object(api.Shazam, "recognize", return_value=result) as recognize, \
@@ -131,21 +131,10 @@ class Identify(unittest.TestCase):
                         "matches": [{"timeskew": time_skew, "frequencyskew": frequency_skew}],
                         "track": {"title": "Title", "subtitle": "Artist"},
                     }
-                    expected = {**song, "timeskew": time_skew, "frequencyskew": frequency_skew}
-                    self.assertEqual(request(query="station=" + station), (200, expected))
+                    self.assertEqual(request(query="station=" + station), (200, song))
                     api.recent.clear()
-                    self.assertEqual(request(query="station=" + station), (200, expected))
+                    self.assertEqual(request(query="station=" + station), (200, song))
                     send.assert_awaited_once()
-
-    def test_bad_or_missing_measurements_do_not_invalidate_a_song(self):
-        song = {"artist": "Artist", "title": "Title"}
-        result = {
-            "track": {"subtitle": "Artist", "title": "Title"},
-            "matches": [{"timeskew": float("nan"), "frequencyskew": True}, {"timeskew": 0.1}],
-        }
-        with patch.object(api, "sample", return_value=b"mp3"), \
-                patch.object(api.Shazam, "recognize", return_value=result):
-            self.assertEqual(request(), (200, song))
 
     def test_miss_id_survives_local_and_shared_cache_hits_until_the_next_sample(self):
         with patch.object(api, "sample", return_value=b"mp3"), \

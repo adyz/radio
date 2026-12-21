@@ -1,17 +1,17 @@
 import { getCache } from '@vercel/functions';
-import { recognizedTrack, type Station } from '../src/js/radioTrack.js';
+import { track, type Station } from '../src/js/radioTrack.js';
 
 // api/identify.py owns the records. Both Vercel SDKs use the same namespace
 // and station key. Reading here avoids a Python invocation even on a 202.
 const cache = getCache({ namespace: 'recognition-v1' });
 
-export async function readRecognition(station: Station, diagnostics = false) {
+export async function readRecognition(station: Station) {
   if (!process.env.VERCEL) return;
   const entry = await cache.get(station.id) as {
     status?: string;
     missId?: string;
     until?: number;
-    song?: unknown;
+    song?: { artist?: unknown; title?: unknown } | null;
   } | null;
   if (!entry || typeof entry.until !== 'number' || !Number.isFinite(entry.until)) return;
   // Python stores an absolute Unix timestamp in seconds. Cooldown records
@@ -30,7 +30,7 @@ export async function readRecognition(station: Station, diagnostics = false) {
       break;
     case '200 OK': {
       if (remaining > 15_000) return;
-      const song = recognizedTrack(station, entry.song, diagnostics);
+      const song = track(station, entry.song?.artist, entry.song?.title);
       if (entry.song === null || song) return { status: 200, delay: remaining, song, missId: entry.missId };
     }
   }

@@ -2,7 +2,6 @@ import type stations from '../stations.json';
 
 export type Station = (typeof stations)[number];
 export type RadioTrack = { title: string; artist: string };
-export type RecognizedTrack = RadioTrack & { timeskew?: number; frequencyskew?: number };
 
 // These public feeds also allow the browser to request the current artwork.
 export const artworkFeeds: Record<string, string> = {
@@ -31,18 +30,6 @@ export function matchesTrack(song: RadioTrack, title: unknown, artist: unknown) 
     key(title) === key(song.title) && key(artist) === key(song.artist);
 }
 
-// Describe the text we actually received. A shared artist or title alone
-// doesn't establish that two recordings are the same.
-export function compareTrackText(radio: RadioTrack, shazam: RadioTrack) {
-  const title = key(radio.title) === key(shazam.title);
-  const artist = key(radio.artist) === key(shazam.artist);
-  if (title && artist) return 'Coincid';
-  if (title) return 'Același titlu';
-  if (artist) return 'Același artist';
-  if (matchesTrack(radio, shazam.artist, shazam.title)) return 'Artist și titlu inversate';
-  return 'Titluri diferite';
-}
-
 export function track(station: Station, artist: unknown, title: unknown): RadioTrack | null {
   if (typeof artist !== 'string' || typeof title !== 'string') return null;
   const song = { artist: clean(artist), title: clean(title) };
@@ -51,20 +38,6 @@ export function track(station: Station, artist: unknown, title: unknown): RadioT
     const id = key(part);
     if (!id || part.length > 240 || id === brand || id === brand + 'live' ||
         placeholders.has(id) || /%packet|www\.|:\/\//i.test(part)) return null;
-  }
-  return song;
-}
-
-// Use the same validation for Python, a shared cache entry, SSE and the tab cache.
-export function recognizedTrack(station: Station, data: unknown, diagnostics: boolean): RecognizedTrack | null {
-  if (!data || typeof data !== 'object') return null;
-  const fields = data as Record<string, unknown>;
-  const song: RecognizedTrack | null = track(station, fields.artist, fields.title);
-  if (song && diagnostics) {
-    for (const name of ['timeskew', 'frequencyskew'] as const) {
-      const value = fields[name];
-      if (typeof value === 'number' && Number.isFinite(value)) song[name] = value;
-    }
   }
   return song;
 }

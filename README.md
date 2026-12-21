@@ -95,35 +95,6 @@ Browserul se reconectează automat, independent de audio. Cât timp o instanță
 are cereri în curs, consumă din [cota de memorie](https://vercel.com/docs/functions/usage-and-pricing),
 inclusiv între două schimbări de piesă.
 
-### Test temporar de comparare a titlurilor
-
-Preview-ul ramurii `codex/compare-radio-shazam` afișează alăturat metadatele
-radio și rezultatul Shazam pentru postul ascultat, indiferent de post.
-Selectează fiecare piesă pentru a-i deschide căutarea. Ora din fiecare
-coloană indică momentul când browserul a observat o schimbare, nu începutul
-piesei în emisie. La o tranziție între piese, așteaptă următoarea captură.
-
-„Coincid” înseamnă că artistul și titlul corespund după eliminarea
-diferențelor de majuscule, diacritice, spații și punctuație. Dacă se
-potrivește doar unul dintre câmpuri, interfața îl indică. Comparația
-folosește textul afișat și nu stabilește dacă înregistrările sunt identice.
-O identificare veche marcată „Ultima potrivire” nu intră în comparație.
-
-„Tempo” și „Frecvență” arată în procente valorile `timeskew` și
-`frequencyskew` din prima potrivire Shazam. O valoare absentă apare ca
-„—”. Sunt informații de diagnostic. Ele nu modifică acceptarea piesei,
-prioritatea surselor sau momentul afișării.
-
-În acest mod, playerul pornește SSE în paralel cu încărcarea audio și afișează
-fiecare titlu imediat ce ajunge. Conexiunea continuă după pornirea redării,
-inclusiv când browserul citește titlurile ICY direct. Prima verificare Shazam
-sare peste așteptarea de 5 secunde, dar păstrează decalajul de până la 0,8
-secunde între instanțe, cache-ul comun și pauzele la limitare. Schimbarea
-rapidă a posturilor poate consuma mai multe invocări Python.
-Pentru testare locală, pornește serviciul Python conform
-[ghidului de găzduire](docs/hosting.md) și rulează `COJI_COMPARE_TRACKS=1 npm run dev`
-cu același secret în ambele procese. Producția folosește regulile de mai jos.
-
 ### Identificare automată cu Shazam
 
 După **5 secunde fără artist și titlu** pe SSE, [serverul Node](server/liveTrack.ts)

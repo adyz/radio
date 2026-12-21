@@ -113,7 +113,7 @@
     translate: 0 -7px;
   }
 
-  #trackSearch svg, #trackSource svg, .source-name svg {
+  #trackSearch svg, #trackSource svg {
     fill: none;
     stroke: currentColor;
     stroke-width: 1.7;
@@ -125,51 +125,8 @@
     mask-image: linear-gradient(to left, transparent, black 1.5em);
   }
 
-  main:has(.selector-panel:not(.hidden)) :is(#nowPlayingTrack, #trackComparison) {
+  main:has(.selector-panel:not(.hidden)) #nowPlayingTrack {
     visibility: hidden;
-  }
-
-  #trackSlot {
-    @apply h-[76px] px-4;
-    &[data-compare] { @apply h-[178px] px-2; }
-    &:has(#trackComparison[data-loading]:not([hidden])) #loadingMsg {
-      @apply self-end mb-5;
-    }
-  }
-
-  #trackComparison:not([hidden]) {
-    @apply grid grid-cols-2 text-Logo;
-    &[data-loading] :is(#comparisonResult, #shazamDiagnostics) { visibility: hidden; }
-    #compareRadio { @apply border-r border-Brown/20; }
-    #shazamDiagnostics {
-      @apply col-span-2 h-5 text-[11px] leading-4 text-Brown/80 tabular-nums;
-    }
-    #comparisonResult {
-      @apply col-span-2 mt-2 h-5 text-xs font-semibold text-Brown;
-      &[data-match] { color: var(--color-LogoLeg); }
-      @media (prefers-color-scheme: dark) {
-        &[data-match] { color: var(--color-LogoWing); }
-      }
-    }
-
-    button {
-      @apply flex h-[120px] min-w-0 flex-col items-center px-2 pt-1.5 sm:px-4;
-      &:enabled { @apply cursor-pointer; }
-    }
-
-    .source-name {
-      @apply mb-1.5 flex items-center justify-center gap-1.5 text-xs font-semibold text-Brown;
-      svg { @apply size-4; }
-    }
-
-    .source-artist { @apply w-full truncate text-[13px] leading-[17px] text-Brown/80; }
-    .source-title {
-      @apply mt-0.5 line-clamp-3 w-full text-[15px] leading-[18px] font-semibold wrap-anywhere;
-      font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
-    }
-    .source-status { @apply mt-auto text-[11px] leading-[14px] text-Brown/80 tabular-nums; }
-    button:disabled .source-status { @apply mt-3 text-xs; }
-    button:disabled :is(.source-artist, .source-title) { display: none; }
   }
 
   #trackSource[data-source="radio"] [data-shazam],

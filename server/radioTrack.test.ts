@@ -1,20 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import stations from '../src/stations.json';
 import { parseFeed } from './radioTrack';
-import { compareTrackText, parseStreamTitle } from '../src/js/radioTrack';
-
-describe('preview track comparison', () => {
-  const radio = { artist: 'Michael Buble', title: 'Sway' };
-  it.each([
-    ['Michael Bublé', 'SWAY!', 'Coincid'],
-    ['Other', 'Sway', 'Același titlu'],
-    ['Michael Bublé', 'Sway (Live)', 'Același artist'],
-    ['Sway', 'Michael Bublé', 'Artist și titlu inversate'],
-    ['Other', 'Different', 'Titluri diferite'],
-  ])('compares %s and %s', (artist, title, result) => {
-    expect(compareTrackText(radio, { artist, title })).toBe(result);
-  });
-});
+import { parseStreamTitle } from '../src/js/radioTrack';
 
 const station = (id: string) => stations.find(s => s.id === id)!;
 

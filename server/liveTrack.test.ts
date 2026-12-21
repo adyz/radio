@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import stations from '../src/stations.json';
 import { recognizer, subscribeLive } from './liveTrack';
-import { compareTracks } from './trackComparison';
 
 const station = stations.find(item => item.id === 'radio-pro-b-romania')!;
 const song = { artist: 'Artist', title: 'Piesa' };
@@ -32,8 +31,6 @@ beforeEach(() => {
   radio.stop.mockClear();
   cache.get.mockReset().mockResolvedValue(null);
   vi.stubEnv('VERCEL', '');
-  vi.stubEnv('VERCEL_ENV', '');
-  vi.stubEnv('COJI_COMPARE_TRACKS', '');
   vi.spyOn(Math, 'random').mockReturnValue(0);
 });
 
@@ -46,72 +43,6 @@ afterEach(() => {
 
 const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const match = () => Response.json(song, { headers: { 'Retry-After': '8' } });
-
-it('allows comparisons only on the experiment preview or explicit local runs', () => {
-  vi.stubEnv('VERCEL', '1');
-  vi.stubEnv('COJI_COMPARE_TRACKS', '1');
-  vi.stubEnv('VERCEL_GIT_COMMIT_REF', 'codex/compare-radio-shazam');
-  vi.stubEnv('VERCEL_ENV', 'production');
-  expect(compareTracks()).toBe(false);
-  vi.stubEnv('VERCEL_ENV', 'preview');
-  expect(compareTracks()).toBe(true);
-  vi.stubEnv('VERCEL_GIT_COMMIT_REF', 'master');
-  expect(compareTracks()).toBe(false);
-});
-
-it('compares both sources independently and shares their latest results on one channel', async () => {
-  vi.stubEnv('COJI_COMPARE_TRACKS', '1');
-  const feed = { artist: 'Radio', title: 'From the station' };
-  const identify = vi.fn().mockResolvedValueOnce(match())
-    .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '60' } }));
-  const first = vi.fn(), second = vi.fn();
-  const a = subscribeLive(station, first, identify);
-  radio.send(feed);
-  expect(first.mock.calls).toEqual([[feed]]);
-  await advance(0);
-  expect(first.mock.calls).toEqual([[feed], [{ ...recognized, validForMs: 8000 }]]);
-  await advance(1000);
-  const b = subscribeLive(station, second, identify);
-  expect(second.mock.calls).toEqual([[feed], [{ ...recognized, validForMs: 7000 }]]);
-  radio.send(null);
-  await advance(7000);
-  expect(second).toHaveBeenLastCalledWith({ source: 'shazam', status: 'limited' });
-  expect(identify).toHaveBeenCalledTimes(2);
-  a();
-  b();
-  await advance(65_000);
-  expect(identify).toHaveBeenCalledTimes(2);
-  expect(radio.stop).toHaveBeenCalledOnce();
-});
-
-it('shows a cached recognition immediately in the preview and keeps it when the radio title arrives', async () => {
-  vi.stubEnv('VERCEL', '1');
-  vi.stubEnv('VERCEL_ENV', 'preview');
-  vi.stubEnv('VERCEL_GIT_COMMIT_REF', 'codex/compare-radio-shazam');
-  const measured = { ...song, timeskew: 0.048, frequencyskew: -0.003 };
-  cache.get.mockResolvedValue({ status: '200 OK', song: measured, until: Date.now() / 1000 + 2 });
-  const first = vi.fn(), late = vi.fn(), identify = vi.fn();
-  const a = subscribeLive(station, first, identify);
-  await advance(0);
-  expect(first).toHaveBeenCalledWith({ ...measured, source: 'shazam', validForMs: 2000 });
-  radio.send(song);
-  expect(first).toHaveBeenLastCalledWith(song);
-  await advance(500);
-  const b = subscribeLive(station, late, identify);
-  expect(late.mock.calls).toEqual([[song], [{ ...measured, source: 'shazam', validForMs: 1500 }]]);
-  expect(identify).not.toHaveBeenCalled();
-  a();
-  b();
-});
-
-it('leaves measurements out of normal SSE events', async () => {
-  const listener = vi.fn();
-  const stop = subscribeLive(station, listener, async () =>
-    Response.json({ ...song, timeskew: 0.04, frequencyskew: 0 }, { headers: { 'Retry-After': '8' } }));
-  await advance(5000);
-  expect(listener.mock.calls).toEqual([[{ ...recognized, validForMs: 8000 }]]);
-  stop();
-});
 
 it('shares a single lookup per station, replays only the remaining cache time and stops on last close', async () => {
   const first = vi.fn(), second = vi.fn(), late = vi.fn();
