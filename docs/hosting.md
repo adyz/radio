@@ -98,6 +98,16 @@ protejată prin TLS între gazde. Nu lua destinația din cererile browserului.
 
 Servește `dist/` la rădăcina domeniului. Reaplică anteturile din
 [vercel.json](../vercel.json), inclusiv politica pentru `/sw.js`.
+
+Păstrează `Content-Security-Policy-Report-Only` pe pagină și pe service worker
+în timpul verificărilor. În Chromium, deschide consola din DevTools și caută
+mesajele CSP în timp ce schimbi posturile, deschizi coperțile și testezi
+modul offline. Politica este de observație, fără blocare sau colectare de
+rapoarte pe server. Bara Vercel din Preview poate adăuga propriile mesaje.
+La adăugarea unui post, verifică originea și portul în `media-src` și
+`connect-src`. Dacă modifici scriptul inline pentru Analytics, actualizează
+hash-ul din `script-src` și rulează `npm test -- src/csp.test.js`.
+
 În Nginx, adaugă aceste reguli în blocul `server` al site-ului.
 
 ```nginx
