@@ -20,10 +20,14 @@ from aiohttp_retry import ExponentialRetry
 from redis import Redis, RedisError
 from redis.backoff import NoBackoff
 from redis.retry import Retry
-from shazamio import Shazam
 from shazamio.client import HTTPClient
 from shazamio.exceptions import RateLimited
 from vercel.cache import get_cache
+
+if __name__ == "__main__" and not __package__:  # python api/identify.py
+    from _audio_metrics import MeasuredShazam as Shazam
+else:
+    from api._audio_metrics import MeasuredShazam as Shazam
 
 catalog = Path(__file__).resolve().parents[1] / "src" / "stations.json"
 streams = {s["id"]: s["url"] for s in json.loads(catalog.read_text(encoding="utf-8"))}
@@ -92,23 +96,40 @@ def buffered_sample(environ):
         return None
 
 
+def matched_song(result):
+    if not isinstance(result.get("matches"), list):
+        raise ValueError("Unexpected recognition response")
+    if not result["matches"]:
+        return None
+    track = result["track"]
+    artist, title = track.get("subtitle"), track.get("title")
+    if not all(isinstance(s, str) and 0 < len(s.strip()) <= 240 for s in (artist, title)):
+        raise ValueError("Invalid matched track")
+    return {"artist": artist.strip(), "title": title.strip()}
+
+
 async def identify(station, audio=None):
-    async with asyncio.timeout(23):
-        if audio is None:
-            audio = await sample(station)
-        # The default client retries some errors up to 20 times, including 429.
-        async with HTTPClient(ExponentialRetry(attempts=1)) as client:
-            print(f"radio station={station} shazam=start", flush=True)
-            result = await Shazam(http_client=client).recognize(audio)
-        if not isinstance(result.get("matches"), list):
-            raise ValueError("Unexpected recognition response")
-        if not result["matches"]:
-            return None
-        track = result["track"]
-        artist, title = track.get("subtitle"), track.get("title")
-        if not all(isinstance(s, str) and 0 < len(s.strip()) <= 240 for s in (artist, title)):
-            raise ValueError("Invalid matched track")
-        return {"artist": artist.strip(), "title": title.strip()}
+    source = "buffer" if audio is not None else "direct"
+    recognizer = None
+    outcome = "error"
+    try:
+        async with asyncio.timeout(23):
+            if audio is None:
+                audio = await sample(station)
+            # The default client retries some errors up to 20 times, including 429.
+            async with HTTPClient(ExponentialRetry(attempts=1)) as client:
+                recognizer = Shazam(http_client=client)
+                print(f"radio station={station} shazam=start", flush=True)
+                recognizer.measure(audio, SECONDS)
+                song = matched_song(await recognizer.recognize(audio))
+                outcome = "match" if song else "no_match"
+                return song
+    except RateLimited:
+        outcome = "429"
+        raise
+    finally:
+        if recognizer is not None:
+            recognizer.report(station, source, outcome)
 
 
 # Per-process locks and the regional cache avoid unnecessary Redis trips.

@@ -66,6 +66,13 @@ Un POST fără corp folosește captura directă în Python. Verifică sursa în
 loguri prin `sample=buffer` sau `sample=direct`. Audio rămâne în memoria
 proceselor și se eliberează la deconectare, fără stocare în Redis.
 
+Pentru [diagnosticul audio](../README.md#nivelul-audio-și-densitatea-amprentei),
+instalează și versiunea PyAV din `requirements.txt`. Distribuțiile binare
+folosite în teste includ bibliotecile FFmpeg. Verifică în logul Python linia
+`shazam=metrics` după prima identificare. Dacă `rms_dbfs` și `quiet_pct`
+apar mereu ca `na`, verifică instalarea cu `.venv/bin/python -m unittest
+server.test_audio_metrics`. Nu e nevoie de un serviciu suplimentar.
+
 ## 3. Pornește serviciile
 
 Rulează fiecare proces sub supravegherea managerului de servicii al gazdei,
