@@ -13,7 +13,11 @@ const artist = el('trackArtist');
 const trackSource = el('trackSource');
 const maxCacheMs = 15_000;
 const recognitionDisplayLimit = 90_000;
-let recognition: { expiry: number; firstMissId?: string } | undefined;
+const quickReturnMs = 15_000;
+type Recognition = { song: RadioTrack; until: number; firstMissId?: string };
+const recentStations = new Map<string, { match: Recognition; returnUntil: number }>();
+let recognition: Recognition | undefined;
+let expiryTimer: number | undefined;
 let playingId: string | undefined;
 let events: EventSource | undefined;
 let timer: number | undefined;
@@ -80,19 +84,23 @@ function display(songTitle = '', songArtist = '', source: 'radio' | 'shazam' = '
 }
 
 function clearRecognition() {
-  window.clearTimeout(recognition?.expiry);
+  window.clearTimeout(expiryTimer);
+  expiryTimer = undefined;
   recognition = undefined;
 }
 
-function showRecognition(song: RadioTrack) {
-  // Even a reconfirmation resets the miss count and renews the deadline.
+function showRecognition(match: Recognition) {
   clearRecognition();
-  const expiry = window.setTimeout(() => {
-    recognition = undefined;
+  recognition = match;
+  expiryTimer = window.setTimeout(() => {
+    clearRecognition();
     display();
-  }, recognitionDisplayLimit);
-  recognition = { expiry };
-  display(song.title, song.artist, 'shazam');
+  }, match.until - Date.now());
+  display(match.song.title, match.song.artist, 'shazam');
+}
+
+function freshRecognition(song: RadioTrack): Recognition {
+  return { song, until: Date.now() + recognitionDisplayLimit };
 }
 
 function showBroadcast(song: RadioTrack | null) {
@@ -140,7 +148,7 @@ function listen(id: string) {
     if (song && data.source === 'shazam') {
       const ttl = Number(data.validForMs);
       if (ttl > 0 && ttl <= maxCacheMs) saveRecognition(id, song, ttl);
-      showRecognition(song);
+      showRecognition(freshRecognition(song));
     } else {
       showBroadcast(song);
     }
@@ -169,24 +177,40 @@ function sync() {
     clearRecognition();
     return display();
   }
+  const recent = recentStations.get(id);
+  recentStations.delete(id);
   // Prefer inline ICY. If it only contains branding, use the same SSE
   // fallback as other stations until the stream supplies a real title.
   if (streamSong) return showBroadcast(streamSong);
   if (!recognition) {
-    const cached = getRecognition(stations[radioSelect.selectedIndex], maxCacheMs);
-    if (cached) showRecognition(cached);
-    else display();
+    if (recent && recent.returnUntil > Date.now()) {
+      // Returning to a station isn't another Shazam confirmation.
+      showRecognition(recent.match);
+    } else {
+      const cached = getRecognition(stations[radioSelect.selectedIndex], maxCacheMs);
+      if (cached) showRecognition(freshRecognition(cached));
+      else display();
+    }
   }
   if (channel) timer = window.setTimeout(() => listen(id), 750);
   else listen(id);
 }
 
 export function updateNowPlaying(state: RadioState) {
+  const selected = stations[radioSelect.selectedIndex]?.id;
   // Retry a failed stream using the native player, even if the worker is active.
-  if (state === 'retrying' || state === 'error') retryStation = stations[radioSelect.selectedIndex].id;
+  if (state === 'retrying' || state === 'error') retryStation = selected;
   if (state === 'idle') retryStation = undefined;
-  const id = state === 'playing' ? stations[radioSelect.selectedIndex].id : undefined;
+  const id = state === 'playing' ? selected : undefined;
   if (id === playingId) return;
+  // The lookup cache can expire while the last confirmed song is still on screen.
+  // Remember it only for short station switches in this page, never across reloads.
+  if (playingId && playingId !== selected && recognition) {
+    recentStations.set(playingId, {
+      match: recognition,
+      returnUntil: Math.min(recognition.until, Date.now() + quickReturnMs),
+    });
+  }
   clearRecognition();
   playingId = id;
   sync();

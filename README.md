@@ -119,6 +119,11 @@ trimite doar ID-ul postului la abonare și primește piesa prin SSE, inclusiv
   fereastră, serverul trimite piesa imediat unui nou ascultător pe aceeași
   instanță. La **reîncărcare și redare** în aceeași filă, playerul o poate
   restaura imediat din `sessionStorage`, fără să prelungească valabilitatea.
+- Dacă schimbi postul și **revii în 15 secunde**, playerul poate afișa din nou
+  piesa imediat ce pornește redarea, chiar dacă între timp a expirat cache-ul
+  serverului. Fila păstrează în memorie titlul fiecărui post, termenul inițial
+  de 90 de secunde și prima captură fără potrivire, dacă există. Revenirea
+  nu confirmă din nou piesa. Reîncărcarea paginii șterge această memorie.
 - Pe **toate posturile**, playerul afișează imediat o piesă identificată de
   Shazam, inclusiv când diferă tempoul sau tonalitatea. Fiecare identificare
   reia numărătoarea de la zero, chiar dacă reconfirmă aceeași piesă.
