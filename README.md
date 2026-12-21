@@ -524,7 +524,9 @@ npm run build     # build → dist/
 
 ## CI
 
-GitHub Actions rulează pe pull request-uri și pe push în `main`. Workflow-ul verifică testele Python, testele Vitest cu coverage, build-ul și testele e2e în Chromium.
+[CI](.github/workflows/ci.yml) rulează la fiecare pull request și la fiecare
+push în `master`, inclusiv după merge. Verifică testele Python, tipurile
+TypeScript, testele Vitest cu coverage, build-ul și testele e2e în Chromium.
 
 Joburile `recognition` și `test` au doar permisiune de citire. Rezumatul
 din Actions include rezultatele testelor, acoperirea Vitest și detaliile
@@ -535,3 +537,18 @@ rezumatul și actualizează comentariul GitHub Actions chiar dacă testele au
 eșuat. Are doar permisiunea `pull-requests: write` și rulează fără checkout.
 Pentru PR-urile din fork-uri sau deschise de Dependabot, rezumatul rămâne
 în Actions.
+
+### Auditul dependențelor
+
+[Dependency audit](.github/workflows/dependency-audit.yml) rulează separat
+pe PR-uri, la fiecare push în `master` și în fiecare luni la 06:17 UTC.
+Pentru o verificare manuală, deschide **Actions → Dependency audit → Run workflow**.
+
+- `npm audit` verifică `package-lock.json`, inclusiv pachetele de dezvoltare.
+- `pip-audit` rezolvă dependențele directe și indirecte din `requirements.txt`
+  cu Python 3.12. Versiunile indirecte pot varia între rulări.
+
+Cele două verificări au doar acces de citire și rulează independent.
+Dacă un audit găsește o vulnerabilitate cunoscută, indiferent de severitate,
+sau nu se poate finaliza, jobul respectiv eșuează. Detaliile apar în jurnalul
+jobului. Actualizările de pachete se fac separat, prin PR.
