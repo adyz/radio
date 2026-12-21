@@ -281,6 +281,7 @@ Fiecare proces Node are un identificator aleatoriu `instance`. Pentru acel post
 | `redis=published` | Procesul a publicat rezultatul identificării în Redis. |
 | `sample=buffer` sau `sample=direct` | Python folosește fragmentul primit de la Node sau citește fluxul direct. |
 | `shazam=start` | Python a obținut fragmentul audio și a pornit recunoașterea. |
+| `shazam=metrics` | Măsurătorile fragmentului și rezultatul aceleiași încercări de identificare. |
 | `next_in`, `floor`, `accepted` | Secundele până la următoarea captură, intervalul minim impus după o limitare și câte răspunsuri acceptate s-au acumulat la acest prag. |
 
 La un răspuns `status=200`, câmpul `match` arată dacă există o piesă validă.
@@ -293,6 +294,35 @@ Pentru numărul de conexiuni simultane, însumează ultima valoare `listeners`
 pe fiecare instanță la același moment. Pentru a compara invocările Python
 cu recunoașterile începute, numără separat `python=start` și `shazam=start`
 în același interval. Logurile aplicației nu conțin date despre ascultători.
+
+#### Nivelul audio și densitatea amprentei
+
+În Runtime Logs, caută `shazam=metrics` și ID-ul postului. Fiecare încercare
+cu un fragment audio produce o linie, inclusiv la limitare. Citirile din cache
+și reconectările care reutilizează o captură nu repetă măsurătorile.
+
+| Câmp | Interpretare |
+| --- | --- |
+| `source` | `buffer` pentru fragmentul Node sau `direct` pentru captura Python. |
+| `outcome` | `match` pentru o piesă identificată, `no_match` pentru zero potriviri, `429` pentru limitare sau `error` pentru altă eroare. |
+| `rms_dbfs` | Nivelul RMS în dBFS, cu o valoare minimă raportată de −100 pentru liniște. Valorile mai apropiate de zero indică un semnal mai puternic. |
+| `quiet_pct` | Procentul din durata audio aflat în ferestre de 100 ms cu RMS sub −50 dBFS. Pragul este doar pentru diagnostic. |
+| `signature_ms` | Durata în milisecunde analizată efectiv de ShazamIO. |
+| `peaks`, `peaks_per_s` | Numărul de vârfuri spectrale din amprenta trimisă și media pe secundă, calculată cu `signature_ms`. |
+
+[Măsurătorile](api/_audio_metrics.py) folosesc același fragment MP3 sau AAC.
+PyAV îl decodează în memorie, în paralel cu identificarea, la 16 kHz mono.
+Pentru fragmente mai lungi se măsoară cele 12 s din centru. Numărătoarea
+vârfurilor folosește [formatul shazamio-core 2.0.0](https://github.com/shazamio/shazamio-core/blob/2.0.0/src/fingerprinting/signature_format.rs).
+La actualizarea bibliotecii, verifică această numărătoare cu testele audio.
+Un câmp `na` indică o măsurătoare indisponibilă. Nu îl considera zero.
+După răspuns, Python așteaptă cel mult 50 ms pentru nivelul audio.
+Aplicația nu salvează sunetul sau amprenta și nu trimite măsurătorile către player.
+
+Pentru a investiga o pauză, compară `quiet_pct`, `rms_dbfs` și `peaks_per_s`
+pentru `429`, `match` și `no_match` pe același post. Dacă apar împreună
+liniștea și un `429`, cauza limitării rămâne necunoscută. Măsurătorile nu
+filtrează fragmentele și nu schimbă frecvența cererilor.
 
 #### Secretul pentru identificare pe Vercel
 

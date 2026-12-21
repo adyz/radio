@@ -3,8 +3,9 @@ import json
 import os
 import secrets
 import unittest
-from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from api import identify as api
@@ -141,6 +142,24 @@ class Identify(unittest.TestCase):
                 sample.assert_not_called()
                 recognize.assert_awaited_once_with(expected)
                 self.assertLess(len(json.dumps(self.shared)), 1000)
+
+    def test_metrics_only_run_for_real_attempts_and_stay_out_of_responses_and_caches(self):
+        opts = {"HTTP_X_RECOGNITION_MODE": "state"}
+        reply = {"matches": [{}], "track": {"subtitle": "Artist", "title": "Title"}}
+        with patch.object(api, "sample", return_value=b"invalid audio"), \
+                patch.object(api.Shazam, "recognize", return_value=reply) as recognize, \
+                redirect_stdout(StringIO()) as logs:
+            response = request(**opts)
+            self.assertEqual(response[0], 200)
+            self.assertEqual(request(**opts), response)
+            self.assertEqual(request(HTTP_X_RECOGNITION_MODE="snapshot")[1], response[1]["display"])
+            api.recent.clear()
+            self.assertEqual(request(**opts), response)
+        recognize.assert_awaited_once()
+        self.assertEqual(logs.getvalue().count("shazam=metrics"), 1)
+        self.assertIn("outcome=match rms_dbfs=na", logs.getvalue())
+        for field in ("rms_dbfs", "quiet_pct", "peaks", "signature_ms"):
+            self.assertNotIn(field, json.dumps([response, self.shared]))
 
     def test_fixed_stream_and_bounded_mp3_sample(self):
         with patch.object(api.aiohttp, "ClientSession") as session:
