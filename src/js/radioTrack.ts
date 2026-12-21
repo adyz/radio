@@ -30,6 +30,18 @@ export function matchesTrack(song: RadioTrack, title: unknown, artist: unknown) 
     key(title) === key(song.title) && key(artist) === key(song.artist);
 }
 
+// Describe the text we actually received. A shared artist or title alone
+// doesn't establish that two recordings are the same.
+export function compareTrackText(radio: RadioTrack, shazam: RadioTrack) {
+  const title = key(radio.title) === key(shazam.title);
+  const artist = key(radio.artist) === key(shazam.artist);
+  if (title && artist) return 'Coincid';
+  if (title) return 'Același titlu';
+  if (artist) return 'Același artist';
+  if (matchesTrack(radio, shazam.artist, shazam.title)) return 'Artist și titlu inversate';
+  return 'Titluri diferite';
+}
+
 export function track(station: Station, artist: unknown, title: unknown): RadioTrack | null {
   if (typeof artist !== 'string' || typeof title !== 'string') return null;
   const song = { artist: clean(artist), title: clean(title) };

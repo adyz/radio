@@ -120,7 +120,7 @@
 
 
       <!-- Reserve room for the song and its search menu in every playback state. -->
-      <div id="trackSlot" class="relative z-10 mt-1 grid h-[76px] grid-cols-1 place-items-center px-4 text-center text-xs">
+      <div id="trackSlot" class="relative z-10 mt-1 grid grid-cols-1 place-items-center text-center text-xs">
         <div id="loadingMsg" class="col-start-1 row-start-1 mb-2 text-Brown invisible">Se încarcă...</div>
         <div id="errorMsg" class="col-start-1 row-start-1 mb-2 text-Red invisible">Eroare la încărcarea postului radio.</div>
         <div role="status" aria-atomic="true" class="col-start-1 row-start-1 w-full min-w-0">
@@ -147,6 +147,7 @@
               <span class="source-title"></span>
               <span class="source-status"></span>
             </button>
+            <span id="comparisonResult"></span>
           </div>
           <button id="nowPlayingTrack" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="songSearch"
             class="mx-auto flex w-fit max-w-full cursor-pointer flex-col justify-center rounded-lg text-center">
