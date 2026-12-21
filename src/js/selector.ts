@@ -1,5 +1,5 @@
 /** Shared in-player panel for the station list and the song links. */
-export function initSelector(panel: HTMLElement, triggers: HTMLElement[], onOpen: () => HTMLElement | undefined) {
+export function initSelector(panel: HTMLElement, triggers: HTMLElement[], onOpen: (trigger: HTMLElement) => HTMLElement | undefined) {
   let opener: HTMLElement | undefined;
 
   function setExpanded(expanded: boolean) {
@@ -23,7 +23,7 @@ export function initSelector(panel: HTMLElement, triggers: HTMLElement[], onOpen
   for (const trigger of triggers) {
     trigger.addEventListener('click', () => {
       if (opener) return close();
-      const first = onOpen();
+      const first = onOpen(trigger);
       if (!first) return;
       opener = trigger;
       setExpanded(true);

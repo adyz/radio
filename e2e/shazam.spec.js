@@ -8,9 +8,12 @@ import { createServer } from 'vite';
 // Each scenario runs its own app and Python process. No test hooks in the deployed player.
 const test = base.extend({
   interval: 2,
-  radio: async ({ interval }, use) => {
+  compare: false,
+  radio: async ({ interval, compare }, use) => {
     const python = existsSync('.venv/bin/python') ? '.venv/bin/python' : 'python3';
     const previousSecret = process.env.COJI_IDENTIFY_SECRET;
+    const previousCompare = process.env.COJI_COMPARE_TRACKS;
+    process.env.COJI_COMPARE_TRACKS = compare ? '1' : '0';
     process.env.COJI_IDENTIFY_SECRET = randomBytes(32).toString('hex');
     const child = spawn(python, ['-m', 'e2e.shazam_server', String(interval)], { stdio: ['pipe', 'pipe', 'inherit'] });
     const output = createInterface({ input: child.stdout });
@@ -56,6 +59,8 @@ const test = base.extend({
         },
       });
     } finally {
+      if (previousCompare === undefined) delete process.env.COJI_COMPARE_TRACKS;
+      else process.env.COJI_COMPARE_TRACKS = previousCompare;
       if (previousSecret === undefined) delete process.env.COJI_IDENTIFY_SECRET;
       else process.env.COJI_IDENTIFY_SECRET = previousSecret;
       child.kill();
@@ -63,6 +68,9 @@ const test = base.extend({
     }
   },
 });
+
+// Never let a service worker bypass the local test audio supplied by page.route.
+test.use({ serviceWorkers: 'block' });
 
 const catalog = JSON.parse(readFileSync('src/stations.json', 'utf8'));
 const stations = ['radio-pro-b-romania', 'vanilla-radio-deep', 'urban-fm', 'vanilla-radio-fresh']
@@ -89,7 +97,7 @@ async function listen(page, radio, station) {
     if (song?.artist) events.push({ artist: song.artist, title: song.title });
     if (song?.matched === false) events.push(song);
   });
-  await page.route('https://**', route => route.request().resourceType() === 'media'
+  await page.route(/^https:/, route => route.request().resourceType() === 'media'
     ? route.fulfill({ contentType: 'audio/mpeg', body: audio })
     : route.abort());
   await page.goto(radio.url);
@@ -119,7 +127,7 @@ async function expectSong(page, station, song, sourceLabel = 'Piesă identificat
 
 test('keeps eight listeners on four stations isolated across two rounds of Shazam replies', async ({ browser, radio }) => {
   test.setTimeout(60_000);
-  const pages = await Promise.all(Array.from({ length: 8 }, () => browser.newPage()));
+  const pages = await Promise.all(Array.from({ length: 8 }, () => browser.newPage({ serviceWorkers: 'block' })));
   try {
     const listeners = await Promise.all(pages.map(async (page, index) => {
       const station = stations[index % stations.length];
@@ -148,7 +156,7 @@ test.describe('a second listener on a warm cache', () => {
   test.use({ interval: 15 });
 
   test('replays the same song to a new browser without a second capture', async ({ browser, page, radio }) => {
-    const second = await browser.newPage();
+    const second = await browser.newPage({ serviceWorkers: 'block' });
     try {
       const song = { artist: 'Artist', title: 'Piesa din cache' };
       await listen(page, radio, pro);
@@ -177,6 +185,74 @@ test('uses broadcaster metadata on Europa FM while only Pro-B needs Shazam', asy
   await expectSong(page, europa, feed, 'Titlu transmis de post');
   expect(events).toEqual([feed]);
   expect(radio.captures).toEqual([pro.id]);
+});
+
+test.describe('Radio and Shazam comparison', () => {
+  test.use({ compare: true, interval: 15 });
+
+  test('keeps Shazam running beside a live radio title and searches either song', async ({ page, radio }) => {
+    const europa = catalog.find(station => station.id === 'europa-fm');
+    const events = await listen(page, radio, europa);
+    const song = { artist: 'DJ', title: 'Remix' };
+    radio.reply(europa, song);
+    await expect(page.locator('#compareRadio')).toContainText('De la post');
+    await expect(page.locator('#compareShazam')).toContainText('Remix', { timeout: 15_000 });
+    await expect(page).toHaveTitle('Europa FM | Europa – De la post');
+    expect(events).toEqual([{ artist: 'Europa', title: 'De la post' }, song]);
+    expect(radio.captures).toEqual([europa.id]);
+    for (const [source, title] of [['Radio', 'De la post'], ['Shazam', 'Remix']]) {
+      await page.locator('#compare' + source).click();
+      await expect(page.locator('#searchTitle')).toHaveText(title);
+      await page.keyboard.press('Escape');
+    }
+    await page.locator('#pauseButton').click();
+    await expect(page.locator('#trackComparison')).toBeHidden();
+  });
+
+  test('keeps the columns separate across the whole catalog on a small screen', async ({ page, radio }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.addInitScript(() => {
+      window.sources = [];
+      window.EventSource = class {
+        constructor(url) {
+          this.station = new URL(url, location.href).searchParams.get('station');
+          window.sources.push(this);
+        }
+        close() { this.closed = true; }
+        send(data) { this.onmessage({ data: JSON.stringify(data) }); }
+      };
+    });
+    await listen(page, radio, catalog[0]);
+    const left = page.locator('#compareRadio'), right = page.locator('#compareShazam');
+    for (const [index, station] of catalog.entries()) {
+      if (index) await page.locator('#nextButton').click();
+      await page.waitForFunction(id => window.sources.at(-1)?.station === id, station.id);
+      await expect(left).toBeDisabled();
+      await expect(right).toBeDisabled();
+      await page.evaluate(id => {
+        const source = window.sources.at(-1);
+        source.send({ artist: 'A', title: 'R ' + id });
+        source.send({ artist: 'B', title: 'S ' + id, source: 'shazam', validForMs: 1000 });
+        window.sources.at(-2)?.send({ artist: 'Old', title: 'Late event' });
+      }, station.id);
+      await expect(left.locator('.source-title')).toHaveText('R ' + station.id);
+      await expect(right.locator('.source-title')).toHaveText('S ' + station.id);
+    }
+    expect(await page.evaluate(() => window.sources.filter(s => !s.closed).length)).toBe(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    const a = await left.boundingBox(), b = await right.boundingBox();
+    expect(a.y).toBe(b.y);
+    expect(a.x + a.width).toBeLessThanOrEqual(b.x);
+    await page.evaluate(() => {
+      const source = window.sources.at(-1);
+      source.send({ source: 'shazam', matched: false, missId: 'one' });
+      source.send({ source: 'shazam', matched: false, missId: 'two' });
+    });
+    await expect(right).toContainText('Fără potrivire');
+    await expect(left).toBeEnabled();
+    await expect(page).toHaveTitle('FIP Radio France | A – R fip-radio-france');
+  });
 });
 
 test('accepts a tempo change and clears Pro-B only after two consecutive missed captures', async ({ page, radio }) => {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { track, type RadioTrack, type Station } from '../src/js/radioTrack.js';
 import { subscribe } from './nowPlaying.js';
 import { readRecognition } from './recognitionCache.js';
+import { compareTracks } from './trackComparison.js';
 
 // Identifies this in-memory channel registry across concurrent SSE requests.
 const instance = randomUUID().slice(0, 8);
@@ -11,7 +12,8 @@ const interval = 15_000;
 // check just after the worker that initiated the previous capture.
 const followerDelay = 1200;
 type RecognitionMiss = { source: 'shazam'; matched: false; missId: string };
-type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number }) | RecognitionMiss;
+type RecognitionStatus = { source: 'shazam'; status: 'limited' | 'unavailable' };
+type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number }) | RecognitionMiss | RecognitionStatus;
 type Listener = (song: LiveTrack | null) => void;
 type Identify = (station: Station, signal: AbortSignal) => Promise<Response>;
 
@@ -42,6 +44,8 @@ export function recognizer(host?: string, cookies?: string): Identify | undefine
 }
 
 class LiveChannel {
+  private readonly compare = compareTracks();
+  private broadcast?: RadioTrack | null;
   // Spread simultaneous starts and failover between processes, once per
   // station channel. The worker making captures keeps its normal cadence.
   private stagger = process.env.VERCEL ? Math.floor(Math.random() * 800) : 0;
@@ -54,6 +58,12 @@ class LiveChannel {
 
   constructor(private station: Station) {
     this.stopRadio = subscribe(station, song => {
+      if (this.compare) {
+        // Keep the broadcaster's event separate from the last Shazam capture.
+        this.broadcast = song;
+        for (const listener of this.listeners.keys()) listener(song);
+        return;
+      }
       if (song) {
         this.stopRecognition();
       } else {
@@ -85,6 +95,13 @@ class LiveChannel {
     // Only completed captures have a song or a stable miss ID.
     if (song) this.publish(song, validForMs);
     else if (song === null && missId) this.publish({ source: 'shazam', matched: false, missId }, validForMs);
+  }
+
+  private reportFailure(status: number) {
+    if (!this.compare || status === 202) return;
+    for (const listener of this.listeners.keys()) {
+      listener({ source: 'shazam', status: status === 429 ? 'limited' : 'unavailable' });
+    }
   }
 
   private publish(song: RadioTrack | RecognitionMiss | null, validForMs = 0) {
@@ -125,6 +142,7 @@ class LiveChannel {
     if (signal.aborted) return;
     if (cached) {
       this.logRecognition('cache=hit', cached.status, cached.song);
+      if (cached.status !== 200) this.reportFailure(cached.status);
       this.publishRecognition(cached.song, cached.delay, cached.missId);
       const offset = cached.status === 202 ? 0 : followerDelay + this.stagger;
       if (!signal.aborted) this.schedule(signal, cached.delay + offset);
@@ -138,9 +156,11 @@ class LiveChannel {
     let song: RadioTrack | null | undefined;
     let missId: string | undefined;
     let retryAfter = 0;
+    let responseStatus = 0;
     let offset = 0;
     try {
       const response = await identify(this.station, signal);
+      responseStatus = response.status;
       const cache = response.headers.get('X-Recognition-Cache') || 'unknown';
       // A cold-start race can also produce a follower inside Python.
       if (cache === 'hit' && response.status !== 202) offset = followerDelay + this.stagger;
@@ -158,6 +178,7 @@ class LiveChannel {
       this.log(signal.aborted ? 'python=cancelled' : 'python=error');
     }
     if (signal.aborted) return;
+    if (song === undefined) this.reportFailure(responseStatus);
     const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
     // Reconfirmations renew the display timeout even for identical text.
     this.publishRecognition(song, Math.min(interval, delay), missId);
@@ -167,6 +188,7 @@ class LiveChannel {
   add(listener: Listener, identify: Identify) {
     this.listeners.set(listener, identify);
     this.log('sse=join');
+    if (this.broadcast !== undefined) listener(this.broadcast);
     this.replay(listener);
     return () => {
       if (!this.listeners.delete(listener)) return;
@@ -185,7 +207,10 @@ const channels = new Map<string, LiveChannel>();
 
 export function subscribeLive(station: Station, listener: Listener, identify: Identify | undefined) {
   // Without a server secret, keep the station's metadata but skip recognition entirely.
-  if (!identify) return subscribe(station, listener);
+  if (!identify) {
+    if (compareTracks()) listener({ source: 'shazam', status: 'unavailable' });
+    return subscribe(station, listener);
+  }
   let channel = channels.get(station.id);
   if (!channel) {
     channel = new LiveChannel(station);

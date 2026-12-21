@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import nowPlaying from './api/now-playing';
+import { compareTracks } from './server/trackComparison';
 
 function installNowPlaying(server) {
   server.middlewares.use('/api/now-playing', nowPlaying);
@@ -38,6 +39,7 @@ function inlineCssPlugin() {
 }
 
 export default defineConfig({
+  define: { 'import.meta.env.COJI_COMPARE_TRACKS': JSON.stringify(compareTracks()) },
   root: 'src',
   // src/public is copied verbatim to the output root: manifest.json,
   // sounds/, images/, downloads/, js/keepAlive.js (worker loaded by URL).

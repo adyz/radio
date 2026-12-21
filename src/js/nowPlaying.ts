@@ -6,11 +6,15 @@ import { parseStreamTitle, track, type RadioTrack } from './radioTrack';
 import { initSelector } from './selector';
 import { populateSongSearch } from './songSearch';
 import { getRecognition, saveRecognition } from './storage';
+import { createComparison } from './trackComparison';
 
 const label = el('nowPlayingTrack');
 const title = el('trackTitle');
 const artist = el('trackArtist');
 const trackSource = el('trackSource');
+const comparison = import.meta.env.COJI_COMPARE_TRACKS ? createComparison() : undefined;
+let broadcast: RadioTrack | null = null;
+let shazamStatus = '';
 const maxCacheMs = 15_000;
 const recognitionDisplayLimit = 90_000;
 const quickReturnMs = 15_000;
@@ -46,7 +50,10 @@ export function prepareStream(url: string) {
     const next = event.data === null ? null : parseStreamTitle(station, event.data);
     if (!next && streamSong === null) return;
     streamSong = next;
-    if (playingId === station.id) sync();
+    if (playingId === station.id) {
+      if (comparison) renderComparison();
+      else sync();
+    }
   };
   try {
     worker.postMessage({ type: 'listen-icy', url }, [port2]);
@@ -71,7 +78,13 @@ function fitLines() {
   title.toggleAttribute('data-clipped', title.scrollWidth > title.clientWidth);
 }
 
+function renderComparison() {
+  comparison?.render(Boolean(playingId && navigator.onLine), streamSong ?? broadcast ?? undefined,
+    recognition?.song, shazamStatus);
+}
+
 function display(songTitle = '', songArtist = '', source: 'radio' | 'shazam' = 'radio') {
+  if (comparison) return renderComparison();
   if (songTitle === title.textContent && songArtist === artist.textContent && source === trackSource.dataset.source) return;
   label.hidden = !songTitle || !songArtist;
   title.textContent = songTitle;
@@ -89,11 +102,13 @@ function clearRecognition() {
   recognition = undefined;
 }
 
-function showRecognition(match: Recognition) {
+function showRecognition(match: Recognition, restored = false) {
   clearRecognition();
   recognition = match;
+  shazamStatus = restored ? 'Ultima potrivire' : '';
   expiryTimer = window.setTimeout(() => {
     clearRecognition();
+    shazamStatus = 'Fără potrivire';
     display();
   }, match.until - Date.now());
   display(match.song.title, match.song.artist, 'shazam');
@@ -104,13 +119,25 @@ function freshRecognition(song: RadioTrack): Recognition {
 }
 
 function showBroadcast(song: RadioTrack | null) {
+  if (comparison) {
+    broadcast = song;
+    return renderComparison();
+  }
   if (!song && recognition) return;
   clearRecognition();
   if (playingId && song) saveRecognition(playingId, null);
   display(song?.title, song?.artist);
 }
 
-initSelector(el('songSearch'), [label], () => {
+const triggers = comparison ? [comparison.radio, comparison.shazam] : [label];
+initSelector(el('songSearch'), triggers, trigger => {
+  if (comparison) {
+    const radio = trigger === comparison.radio;
+    const song = radio ? streamSong ?? broadcast : recognition?.song;
+    if (!playingId || !song) return;
+    void populateSongSearch(radio ? playingId : undefined, song);
+    return el('searchSpotify');
+  }
   if (playingId && title.textContent && artist.textContent) {
     // The station's artwork feed has no entry for a song identified by Shazam.
     const station = trackSource.dataset.source === 'shazam' ? undefined : playingId;
@@ -135,17 +162,27 @@ function listen(id: string) {
     } catch {
       return;
     }
+    if (comparison && data?.source === 'shazam' && data.status) {
+      shazamStatus = data.status === 'limited' ? 'Pauză temporară' : 'Indisponibil momentan';
+      return renderComparison();
+    }
     if (data?.source === 'shazam' && data.matched === false) {
       // Only a second distinct capture can clear the song. SSE may replay the first.
-      if (!recognition || typeof data.missId !== 'string' || !data.missId) return;
+      if (typeof data.missId !== 'string' || !data.missId) return;
+      shazamStatus = 'Fără potrivire';
+      if (!recognition) return renderComparison();
       recognition.firstMissId ??= data.missId;
-      if (recognition.firstMissId === data.missId) return;
+      if (recognition.firstMissId === data.missId) {
+        shazamStatus = 'Ultima potrivire';
+        return renderComparison();
+      }
       clearRecognition();
       saveRecognition(id, null);
       return display();
     }
     const song = track(station, data?.artist, data?.title);
-    if (song && data.source === 'shazam') {
+    if (data?.source === 'shazam') {
+      if (!song) return;
       const ttl = Number(data.validForMs);
       if (ttl > 0 && ttl <= maxCacheMs) saveRecognition(id, song, ttl);
       showRecognition(freshRecognition(song));
@@ -172,6 +209,8 @@ function sync() {
   timer = undefined;
   events?.close();
   events = undefined;
+  broadcast = null;
+  shazamStatus = 'Se identifică…';
   const id = playingId;
   if (!id || !navigator.onLine) {
     clearRecognition();
@@ -181,18 +220,18 @@ function sync() {
   recentStations.delete(id);
   // Prefer inline ICY. If it only contains branding, use the same SSE
   // fallback as other stations until the stream supplies a real title.
-  if (streamSong) return showBroadcast(streamSong);
+  if (streamSong && !comparison) return showBroadcast(streamSong);
   if (!recognition) {
     if (recent && recent.returnUntil > Date.now()) {
       // Returning to a station isn't another Shazam confirmation.
-      showRecognition(recent.match);
+      showRecognition(recent.match, true);
     } else {
       const cached = getRecognition(stations[radioSelect.selectedIndex], maxCacheMs);
-      if (cached) showRecognition(freshRecognition(cached));
+      if (cached) showRecognition(freshRecognition(cached), true);
       else display();
     }
   }
-  if (channel) timer = window.setTimeout(() => listen(id), 750);
+  if (channel && !comparison) timer = window.setTimeout(() => listen(id), 750);
   else listen(id);
 }
 

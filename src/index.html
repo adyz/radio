@@ -120,10 +120,34 @@
 
 
       <!-- Reserve room for the song and its search menu in every playback state. -->
-      <div class="relative z-10 mt-1 grid h-[76px] grid-cols-1 place-items-center px-4 text-center text-xs">
+      <div id="trackSlot" class="relative z-10 mt-1 grid h-[76px] grid-cols-1 place-items-center px-4 text-center text-xs">
         <div id="loadingMsg" class="col-start-1 row-start-1 mb-2 text-Brown invisible">Se încarcă...</div>
         <div id="errorMsg" class="col-start-1 row-start-1 mb-2 text-Red invisible">Eroare la încărcarea postului radio.</div>
         <div role="status" aria-atomic="true" class="col-start-1 row-start-1 w-full min-w-0">
+          <div id="trackComparison" hidden>
+            <button type="button" id="compareRadio" disabled aria-haspopup="dialog" aria-expanded="false" aria-controls="songSearch">
+              <span class="source-name">
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <circle cx="12" cy="10" r="2"/>
+                  <path d="M7.6 5.6a6.2 6.2 0 0 0 0 8.8m8.8 0a6.2 6.2 0 0 0 0-8.8M4.9 2.9a10 10 0 0 0 0 14.2m14.2 0a10 10 0 0 0 0-14.2M12 12v9"/>
+                </svg>Radio
+              </span>
+              <span class="source-artist"></span>
+              <span class="source-title"></span>
+              <span class="source-status"></span>
+            </button>
+            <button type="button" id="compareShazam" disabled aria-haspopup="dialog" aria-expanded="false" aria-controls="songSearch">
+              <span class="source-name">
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="10.5"/>
+                  <path d="M10.2 5.8 7.4 8.6a3.6 3.6 0 0 0 5.1 5.1l1.3-1.3M13.8 18.2l2.8-2.8a3.6 3.6 0 0 0-5.1-5.1l-1.3 1.3"/>
+                </svg>Shazam
+              </span>
+              <span class="source-artist"></span>
+              <span class="source-title"></span>
+              <span class="source-status"></span>
+            </button>
+          </div>
           <button id="nowPlayingTrack" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="songSearch"
             class="mx-auto flex w-fit max-w-full cursor-pointer flex-col justify-center rounded-lg text-center">
             <span id="trackSource" role="img" class="mb-[3px] self-center text-Brown/75">
