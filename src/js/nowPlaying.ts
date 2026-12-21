@@ -14,7 +14,7 @@ const trackSource = el('trackSource');
 const maxCacheMs = 15_000;
 const recognitionDisplayLimit = 90_000;
 const quickReturnMs = 15_000;
-type Recognition = { song: RadioTrack; until: number; firstMissId?: string };
+type Recognition = { song: RadioTrack; until: number; captureId?: string; firstMissId?: string };
 const recentStations = new Map<string, { match: Recognition; returnUntil: number }>();
 let recognition: Recognition | undefined;
 let expiryTimer: number | undefined;
@@ -99,8 +99,8 @@ function showRecognition(match: Recognition) {
   display(match.song.title, match.song.artist, 'shazam');
 }
 
-function freshRecognition(song: RadioTrack): Recognition {
-  return { song, until: Date.now() + recognitionDisplayLimit };
+function freshRecognition(song: RadioTrack, captureId?: string): Recognition {
+  return { song, captureId, until: Date.now() + recognitionDisplayLimit };
 }
 
 function showBroadcast(song: RadioTrack | null) {
@@ -146,9 +146,11 @@ function listen(id: string) {
     }
     const song = track(station, data?.artist, data?.title);
     if (song && data.source === 'shazam') {
+      // Replaying the same capture on reconnect is not a new confirmation.
+      if (data.captureId && data.captureId === recognition?.captureId) return;
       const ttl = Number(data.validForMs);
       if (ttl > 0 && ttl <= maxCacheMs) saveRecognition(id, song, ttl);
-      showRecognition(freshRecognition(song));
+      showRecognition(freshRecognition(song, data.captureId));
     } else {
       showBroadcast(song);
     }

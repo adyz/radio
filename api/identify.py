@@ -87,6 +87,19 @@ locks = {station: threading.Lock() for station in streams}
 cache = get_cache(namespace="recognition-v1")
 recent = {}  # One record per station, also used if the regional cache is unavailable.
 INTERVAL = 15
+REPEAT_INTERVAL = 20
+PENDING_POLL = 2
+
+
+def next_lookup(previous, song, started, finished):
+    # Slow down only after two consecutive captures of the same song (or
+    # two misses). A station coming back after a long gap starts fresh.
+    repeated = (previous.get("status") == "200 OK" and previous.get("song") == song
+                and previous["until"] >= started - INTERVAL)
+    cadence = REPEAT_INTERVAL if repeated else INTERVAL
+    # Always leave a follower one poll to see the result. Even on a fast
+    # stream, a recognition must never be replayed for more than 15 seconds.
+    return max(finished + PENDING_POLL, min(started + cadence, finished + INTERVAL))
 
 
 def lookup(station):
@@ -111,10 +124,9 @@ def lookup(station):
 
         try:
             song = asyncio.run(identify(station))
-            result = {"status": "200 OK", "song": song, "until": max(started + INTERVAL, time.time() + 1)}
-            if song is None:
-                # Replaying this capture from any cache must count as just one miss.
-                result["missId"] = owner
+            result = {"status": "200 OK", "song": song, "until": next_lookup(previous, song, started, time.time())}
+            # Replays of the same capture count only once in the browser.
+            result["missId" if song is None else "captureId"] = owner
         except RateLimited:
             cooldown = min(120, previous.get("cooldown", 15) * 2)
             result = {"status": "429 Too Many Requests", "cooldown": cooldown, "until": time.time() + cooldown}
@@ -122,8 +134,11 @@ def lookup(station):
             logging.warning("Identification failed for %s (%s)", station, type(error).__name__)
             result = {"status": "502 Bad Gateway", "until": time.time() + INTERVAL}
 
-        # Keep the last cooldown beyond expiry so consecutive 429s back off.
+        # A later worker needs the previous outcome to adjust the cadence.
+        # Only 'until' determines whether the result can still be served.
         ttl = 300 if "cooldown" in result else max(1, ceil(result["until"] - time.time()))
+        if result["status"] == "200 OK":
+            ttl += INTERVAL
         recent[station] = result
         cache.set(station, result, {"ttl": ttl})
         return result, "miss"
@@ -156,8 +171,10 @@ def app(environ, start_response):
     else:
         result, source = lookup(station)
         status, song = result["status"], result.get("song")
-        delay = 4 if "owner" in result else max(1, ceil(result["until"] - time.time()))
+        delay = PENDING_POLL if "owner" in result else max(1, ceil(result["until"] - time.time()))
         headers.extend([("Retry-After", str(delay)), ("X-Recognition-Cache", source)])
+        if song and "captureId" in result:
+            headers.append(("X-Recognition-Id", result["captureId"]))
         if "missId" in result:
             headers.append(("X-Recognition-Miss", result["missId"]))
     start_response(status, headers)

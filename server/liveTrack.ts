@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { waitUntil } from '@vercel/functions';
 import { track, type RadioTrack, type Station } from '../src/js/radioTrack.js';
 import { subscribe } from './nowPlaying.js';
 import { readRecognition } from './recognitionCache.js';
@@ -7,11 +8,12 @@ import { readRecognition } from './recognitionCache.js';
 const instance = randomUUID().slice(0, 8);
 
 const interval = 15_000;
+const stationGrace = 5000;
 // Retry-After from Python rounds up to whole seconds. A follower should
 // check just after the worker that initiated the previous capture.
 const followerDelay = 1200;
 type RecognitionMiss = { source: 'shazam'; matched: false; missId: string };
-type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number }) | RecognitionMiss;
+type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number; captureId?: string }) | RecognitionMiss;
 type Listener = (song: LiveTrack | null) => void;
 type Identify = (station: Station, signal: AbortSignal) => Promise<Response>;
 
@@ -46,14 +48,19 @@ class LiveChannel {
   // station channel. The worker making captures keeps its normal cadence.
   private stagger = process.env.VERCEL ? Math.floor(Math.random() * 800) : 0;
   private listeners = new Map<Listener, Identify>();
-  private stopRadio: () => void;
+  private stopRadio!: () => void;
   private recognition?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
-  private latest?: RadioTrack | RecognitionMiss | null;
+  private latest?: LiveTrack | null;
   private freshUntil = 0;
+  private lookupAfter = 0;
+  // Keep the current capture or its retry deadline across a gap in listeners.
+  private reusable = false;
 
-  constructor(private station: Station) {
-    this.stopRadio = subscribe(station, song => {
+  constructor(private station: Station) {}
+
+  private startRadio() {
+    this.stopRadio = subscribe(this.station, song => {
       if (song) {
         this.stopRecognition();
       } else {
@@ -81,13 +88,13 @@ class LiveChannel {
     this.log(`${origin} status=${status}${match}${detail}`);
   }
 
-  private publishRecognition(song: RadioTrack | null | undefined, validForMs: number, missId?: string) {
+  private publishRecognition(song: RadioTrack | null | undefined, validForMs: number, missId?: string, captureId?: string) {
     // Only completed captures have a song or a stable miss ID.
-    if (song) this.publish(song, validForMs);
+    if (song) this.publish(captureId ? { ...song, captureId } : song, validForMs);
     else if (song === null && missId) this.publish({ source: 'shazam', matched: false, missId }, validForMs);
   }
 
-  private publish(song: RadioTrack | RecognitionMiss | null, validForMs = 0) {
+  private publish(song: LiveTrack | null, validForMs = 0) {
     this.latest = song;
     this.freshUntil = validForMs ? Date.now() + validForMs : 0;
     for (const listener of this.listeners.keys()) this.replay(listener);
@@ -105,38 +112,59 @@ class LiveChannel {
   private startRecognition() {
     if (this.recognition) return;
     this.recognition = new AbortController();
-    this.schedule(this.recognition.signal, 5000 + this.stagger);
+    this.lookupAfter = Date.now() + stationGrace + this.stagger;
+    // A warm result (or a remote capture) doesn't need the station grace period.
+    void this.follow(this.recognition.signal);
   }
 
   private stopRecognition() {
     clearTimeout(this.timer);
     this.recognition?.abort();
     this.recognition = undefined;
+    this.reusable = false;
   }
 
   private schedule(signal: AbortSignal, delay: number) {
-    this.timer = setTimeout(() => this.follow(signal), delay);
+    this.timer = setTimeout(() => {
+      if (this.listeners.size) void this.follow(signal);
+      else channels.delete(this.station.id);
+    }, delay);
   }
 
   private async follow(signal: AbortSignal) {
+    this.reusable = false;
     const cached = await readRecognition(this.station).catch(() => {
       this.log('cache=error');
     });
     if (signal.aborted) return;
     if (cached) {
+      this.reusable = true;
       this.logRecognition('cache=hit', cached.status, cached.song);
-      this.publishRecognition(cached.song, cached.delay, cached.missId);
+      this.publishRecognition(cached.song, cached.delay, cached.missId, cached.captureId);
       const offset = cached.status === 202 ? 0 : followerDelay + this.stagger;
       if (!signal.aborted) this.schedule(signal, cached.delay + offset);
       return;
     }
 
+    // Recheck the regional cache after the grace period. Another instance
+    // might have started a capture while we waited for broadcaster metadata.
+    const remaining = this.lookupAfter - Date.now();
+    if (remaining > 0) return this.schedule(signal, remaining);
     const identify = this.listeners.values().next().value;
     if (!identify) return;
+    this.reusable = true;
+    const pending = this.capture(identify, signal);
+    // Let this one fetch settle even when Vercel closes the originating SSE.
+    if (process.env.VERCEL) waitUntil(pending);
+    await pending;
+  }
+
+  private async capture(identify: Identify, signal: AbortSignal) {
     this.log('python=start');
     const started = Date.now();
     let song: RadioTrack | null | undefined;
     let missId: string | undefined;
+    let captureId: string | undefined;
     let retryAfter = 0;
     let offset = 0;
     try {
@@ -147,6 +175,7 @@ class LiveChannel {
       retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       if (response.status === 429 && !retryAfter) retryAfter = 30_000;
       if (response.status === 200) {
+        captureId = response.headers.get('X-Recognition-Id') ?? undefined;
         missId = response.headers.get('X-Recognition-Miss') ?? undefined;
         const data = await response.json();
         song = data === null ? null : track(this.station, data?.artist, data?.title) ?? undefined;
@@ -160,11 +189,16 @@ class LiveChannel {
     if (signal.aborted) return;
     const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
     // Reconfirmations renew the display timeout even for identical text.
-    this.publishRecognition(song, Math.min(interval, delay), missId);
+    this.publishRecognition(song, Math.min(interval, delay), missId, captureId);
     if (!signal.aborted) this.schedule(signal, delay + offset);
   }
 
   add(listener: Listener, identify: Identify) {
+    if (!this.listeners.size) {
+      if (this.reusable) this.lookupAfter = Date.now() + stationGrace + this.stagger;
+      this.startRadio();
+      if (this.reusable) this.log('recognition=resume');
+    }
     this.listeners.set(listener, identify);
     this.log('sse=join');
     this.replay(listener);
@@ -172,8 +206,11 @@ class LiveChannel {
       if (!this.listeners.delete(listener)) return;
       this.log('sse=leave');
       if (this.listeners.size) return;
-      this.stopRecognition();
       this.stopRadio();
+      // Python may already be sampling. Let the one bounded request finish
+      // even when the last SSE disconnects. Its timer only evicts an idle channel.
+      if (this.reusable) return;
+      this.stopRecognition();
       channels.delete(this.station.id);
     };
   }

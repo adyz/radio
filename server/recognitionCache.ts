@@ -9,6 +9,7 @@ export async function readRecognition(station: Station) {
   if (!process.env.VERCEL) return;
   const entry = await cache.get(station.id) as {
     status?: string;
+    captureId?: string;
     missId?: string;
     until?: number;
     song?: { artist?: unknown; title?: unknown } | null;
@@ -20,7 +21,7 @@ export async function readRecognition(station: Station) {
   if (remaining <= 0) return;
   switch (entry.status) {
     case '202 Accepted':
-      if (remaining <= 26_000) return { status: 202, delay: Math.min(4000, remaining) };
+      if (remaining <= 26_000) return { status: 202, delay: Math.min(2000, remaining) };
       break;
     case '429 Too Many Requests':
       if (remaining <= 120_000) return { status: 429, delay: remaining };
@@ -31,7 +32,9 @@ export async function readRecognition(station: Station) {
     case '200 OK': {
       if (remaining > 15_000) return;
       const song = track(station, entry.song?.artist, entry.song?.title);
-      if (entry.song === null || song) return { status: 200, delay: remaining, song, missId: entry.missId };
+      if (entry.song === null || song) {
+        return { status: 200, delay: remaining, song, missId: entry.missId, captureId: entry.captureId };
+      }
     }
   }
 }

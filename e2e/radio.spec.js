@@ -571,6 +571,17 @@ test.describe('Radio Player E2E', () => {
     await expect(page).toHaveTitle('Radio Pro-B România');
   });
 
+  test('a cached confirmation replayed on return does not restart the display timeout', async ({ page }) => {
+    const c = await startProB(page);
+    const first = { ...match, captureId: 'original' };
+    await send(page, first);
+    await page.clock.fastForward(4000);
+    await visitRadioRomania(page, c);
+    await page.evaluate(song => window.sources[2].send(song), { ...first, validForMs: 2000 });
+    await page.clock.fastForward(85_000);
+    await expect(page).toHaveTitle('Radio Pro-B România');
+  });
+
   test('does not restore Pro-B after spending more than 15 seconds away', async ({ page }) => {
     const c = await startProB(page);
     await send(page, match);
