@@ -82,6 +82,12 @@ acceptă doar imaginile Coji de pe `https://res.cloudinary.com` și păstrează
 cel mult 30 de intrări la actualizare. O eroare de stocare lasă răspunsul
 primit de la server disponibil pentru redare.
 
+La actualizare, noul service worker pregătește fișierele offline și așteaptă
+până se închid toate filele și ferestrele Coji controlate de versiunea veche.
+Astfel, fluxurile audio cu metadate ICY pot continua pe worker-ul care le-a
+deschis. Pentru a folosi imediat noua versiune după instalare, închide toate
+filele Coji și aplicația instalată, apoi redeschide playerul.
+
 Pe Vercel, [configurația](vercel.json) activează Fluid Compute și anularea
 cererilor. Funcția închide SSE după 285 de secunde, înainte de
 [limita de 300 de secunde pe Hobby](https://vercel.com/docs/functions/limitations).

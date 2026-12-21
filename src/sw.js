@@ -47,10 +47,10 @@ async function precache(name, urls) {
 }
 
 self.addEventListener('install', event => {
+  // Let the old worker finish serving live ICY streams before activation.
   event.waitUntil(Promise.all([
     precache(APP_CACHE_NAME, APP_SHELL),
     precache(SOUND_CACHE_NAME, PRECACHE_SOUNDS),
-    self.skipWaiting(),
   ]));
 });
 

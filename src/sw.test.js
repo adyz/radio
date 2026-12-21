@@ -12,6 +12,7 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('live')));
   vi.stubGlobal('self', {
     location: new URL('/sw.js', origin),
+    skipWaiting: vi.fn(),
     addEventListener(type, handler) { handlers[type] = handler; },
   });
   await import('./sw.js');
@@ -57,11 +58,20 @@ test.each(['/js/index.js', '/sounds/loading-low.mp3', poster])(
   },
 );
 
+test('preloads the player and sounds without forcing an update during playback', async () => {
+  cache.add = vi.fn();
+  const pending = [];
+  handlers.install({ waitUntil(task) { pending.push(task); } });
+  await Promise.all(pending);
+  expect(cache.add).toHaveBeenCalledWith(origin + '/js/index.js');
+  expect(cache.add).toHaveBeenCalledWith(origin + '/sounds/loading-low.mp3');
+  expect(self.skipWaiting).not.toHaveBeenCalled();
+});
+
 test('disabled storage does not prevent installation, activation or sound playback', async () => {
   caches.open.mockRejectedValue(new Error('disabled'));
   caches.keys = vi.fn().mockRejectedValue(new Error('disabled'));
   self.clients = { claim: vi.fn() };
-  self.skipWaiting = vi.fn();
   for (const type of ['install', 'activate']) {
     const pending = [];
     handlers[type]({ waitUntil(task) { pending.push(task); } });
