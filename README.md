@@ -75,7 +75,18 @@ La pauză sau când lipsesc datele piesei, al doilea rând revine la
 
 Vite înregistrează [ruta](api/now-playing.ts) pentru `npm run dev` și `npm start`
 după build. Publicarea exclusivă a directorului `dist/` nu include ruta SSE.
-Service worker-ul exclude API-ul din cache.
+Service worker-ul păstrează pentru offline doar URL-urile exacte ale fișierelor
+din [lista aplicației](src/sw.js) și ale celor două sunete. API-ul, descărcările
+și variantele cu parametri în URL ocolesc aceste cache-uri. Pentru postere,
+acceptă doar imaginile Coji de pe `https://res.cloudinary.com` și păstrează
+cel mult 30 de intrări la actualizare. O eroare de stocare lasă răspunsul
+primit de la server disponibil pentru redare.
+
+La actualizare, noul service worker pregătește fișierele offline și așteaptă
+până se închid toate filele și ferestrele Coji controlate de versiunea veche.
+Astfel, fluxurile audio cu metadate ICY pot continua pe worker-ul care le-a
+deschis. Pentru a folosi imediat noua versiune după instalare, închide toate
+filele Coji și aplicația instalată, apoi redeschide playerul.
 
 Pe Vercel, [configurația](vercel.json) activează Fluid Compute și anularea
 cererilor. Funcția închide SSE după 285 de secunde, înainte de
@@ -490,12 +501,14 @@ Precizia recunoașterii unei piese reale se verifică separat.
 
 ## Dev
 
-Node.js 20.19+ is required because the current Vitest/Vite toolchain depends on a Vite version that does not run correctly on older Node 18 builds. Use the committed `.nvmrc` before installing dependencies or running tests:
+Proiectul cere Node.js 24 sau mai nou. Pentru a folosi aceeași versiune
+majoră ca în GitHub Actions, rulează comenzile din rădăcina proiectului.
 
 ```bash
 nvm install
 nvm use
-node --version  # should be v20.19.0 or newer
+node --version  # v24.x
+npm ci
 ```
 
 ```bash
@@ -511,6 +524,31 @@ npm run build     # build → dist/
 
 ## CI
 
-GitHub Actions rulează pe pull request-uri și pe push în `main`. Workflow-ul verifică testele Python, testele Vitest cu coverage, build-ul și testele e2e în Chromium.
+[CI](.github/workflows/ci.yml) rulează la fiecare pull request și la fiecare
+push în `master`, inclusiv după merge. Verifică testele Python, tipurile
+TypeScript, testele Vitest cu coverage, build-ul și testele e2e în Chromium.
 
-La final, job-ul scrie un summary cu statusul fiecărui pas: câte unit/e2e tests au trecut, coverage-ul Vitest și detalii despre testele care au picat. Pe pull request-uri, același summary este postat și actualizat ca un comentariu sticky, similar cu mesajul Vercel. Fișierele generate pentru summary (`reports/`) și raportul local de coverage (`coverage/`) sunt artefacte temporare și sunt ignorate de git.
+Joburile `recognition` și `test` au doar permisiune de citire. Rezumatul
+din Actions include rezultatele testelor, acoperirea Vitest și detaliile
+erorilor. Fișierele din `reports/` și `coverage/` rămân locale.
+
+Pentru PR-urile din acest repository, jobul separat `comment` primește
+rezumatul și actualizează comentariul GitHub Actions chiar dacă testele au
+eșuat. Are doar permisiunea `pull-requests: write` și rulează fără checkout.
+Pentru PR-urile din fork-uri sau deschise de Dependabot, rezumatul rămâne
+în Actions.
+
+### Auditul dependențelor
+
+[Dependency audit](.github/workflows/dependency-audit.yml) rulează separat
+pe PR-uri, la fiecare push în `master` și în fiecare luni la 06:17 UTC.
+Pentru o verificare manuală, deschide **Actions → Dependency audit → Run workflow**.
+
+- `npm audit` verifică `package-lock.json`, inclusiv pachetele de dezvoltare.
+- `pip-audit` rezolvă dependențele directe și indirecte din `requirements.txt`
+  cu Python 3.12. Versiunile indirecte pot varia între rulări.
+
+Cele două verificări au doar acces de citire și rulează independent.
+Dacă un audit găsește o vulnerabilitate cunoscută, indiferent de severitate,
+sau nu se poate finaliza, jobul respectiv eșuează. Detaliile apar în jurnalul
+jobului. Actualizările de pachete se fac separat, prin PR.

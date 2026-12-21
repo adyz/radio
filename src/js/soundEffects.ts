@@ -33,9 +33,9 @@
 
 import { isAbortError } from './radioMachine';
 
-// Keep in sync with src/public/sw.js so page-level preloads and SW precache
+// Keep in sync with src/sw.js so page-level preloads and SW precache
 // share the same durable sound cache.
-export const SOUND_CACHE_NAME = 'radio-sounds-v2';
+export const SOUND_CACHE_NAME = 'radio-sounds-v3';
 
 async function openSoundCache() {
   if (!('caches' in window)) return;
