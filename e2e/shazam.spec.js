@@ -8,13 +8,14 @@ import { createServer } from 'vite';
 // Each scenario runs its own app and Python process. No test hooks in the deployed player.
 const test = base.extend({
   interval: 2,
-  radio: async ({ interval }, use) => {
+  buffered: false,
+  radio: async ({ interval, buffered }, use) => {
     const python = existsSync('.venv/bin/python') ? '.venv/bin/python' : 'python3';
     const previousSecret = process.env.COJI_IDENTIFY_SECRET;
     process.env.COJI_IDENTIFY_SECRET = randomBytes(32).toString('hex');
     const child = spawn(python, ['-m', 'e2e.shazam_server', String(interval)], { stdio: ['pipe', 'pipe', 'inherit'] });
     const output = createInterface({ input: child.stdout });
-    const captures = [], lookups = [];
+    const captures = [], lookups = [], buffers = [];
     const fetch = globalThis.fetch;
     let app;
     try {
@@ -25,6 +26,7 @@ const test = base.extend({
       });
       output.on('line', line => {
         if (line.startsWith('capture ')) captures.push(line.slice('capture '.length));
+        if (line === 'buffer verified') buffers.push(pro.id);
       });
 
       // Only Europa FM supplies metadata. Keep the actual Node -> Python HTTP
@@ -39,6 +41,24 @@ const test = base.extend({
         if (target.href === 'https://www.europafm.ro/track_info.json') {
           return Promise.resolve(Response.json({ songs: [{ artist: 'Europa', track: 'De la post' }] }));
         }
+        if (buffered && target.href === pro.url) {
+          // A 32 kbit/s ICY stream with one second per block. Keep it open
+          // and writing so the latest twelve seconds stay fresh at lookup.
+          const block = Buffer.concat([Buffer.alloc(4000, 90), Buffer.of(0)]);
+          const body = new ReadableStream({
+            start(controller) {
+              controller.enqueue(Buffer.concat(Array(12).fill(block)));
+              const timer = setInterval(() => controller.enqueue(block), 1000);
+              options.signal.addEventListener('abort', () => {
+                clearInterval(timer);
+                controller.close();
+              }, { once: true });
+            },
+          });
+          return Promise.resolve(new Response(body, {
+            headers: { 'icy-metaint': '4000', 'icy-br': '32', 'Content-Type': 'audio/mpeg' },
+          }));
+        }
         return Promise.resolve(new Response(null, { status: 503 }));
       };
       app = await createServer({
@@ -47,7 +67,7 @@ const test = base.extend({
       });
       await app.listen();
       await use({
-        url: app.resolvedUrls.local[0], captures, lookups,
+        url: app.resolvedUrls.local[0], captures, lookups, buffers,
         reply(station, song, skew = 0) {
           const answer = song ? {
             matches: [{ timeskew: skew, frequencyskew: 0 }],
@@ -120,6 +140,20 @@ async function expectSong(page, station, song, sourceLabel = 'Piesă identificat
     return [title, artist];
   })).toEqual([station.name, song ? song.title + ' – ' + song.artist : 'Coji Radio Player']);
 }
+
+test.describe('buffered ICY recognition', () => {
+  test.use({ buffered: true, interval: 18 });
+
+  test('sends one complete audio window from Node to Python and shows the result', async ({ page, radio }) => {
+    const song = { artist: 'Artist', title: 'Din flux' };
+    const events = await listen(page, radio, pro);
+    radio.reply(pro, song);
+    await expectSong(page, pro, song);
+    expect(radio.buffers).toEqual([pro.id]);
+    expect(radio.captures).toEqual([pro.id]);
+    expect(events).toEqual([song]);
+  });
+});
 
 test('keeps eight listeners on four stations isolated across two rounds of Shazam replies', async ({ browser, radio }) => {
   test.setTimeout(60_000);

@@ -12,12 +12,18 @@ export async function readRecognition(station: Station) {
     captureId?: string;
     missId?: string;
     until?: number;
+    nextAt?: number;
     song?: { artist?: unknown; title?: unknown } | null;
   } | null;
   if (!entry || typeof entry.until !== 'number' || !Number.isFinite(entry.until)) return;
-  // Python stores an absolute Unix timestamp in seconds. Cooldown records
-  // outlive their deadline so Python can increase backoff on another 429.
-  const remaining = Math.ceil(entry.until * 1000 - Date.now());
+  // Completed captures can expire for replay before the next lookup is due.
+  const now = Date.now();
+  const remaining = Math.ceil(entry.until * 1000 - now);
+  const delay = Math.ceil((entry.nextAt ?? entry.until) * 1000 - now);
+  if (entry.status === '200 OK' && entry.nextAt !== undefined) {
+    if (!Number.isFinite(entry.nextAt) || delay <= 0 || delay > 35_000 || delay < remaining) return;
+    if (remaining <= 0) return { status: 202, delay };
+  }
   if (remaining <= 0) return;
   switch (entry.status) {
     case '202 Accepted':
@@ -27,13 +33,13 @@ export async function readRecognition(station: Station) {
       if (remaining <= 120_000) return { status: 429, delay: remaining };
       break;
     case '502 Bad Gateway':
-      if (remaining <= 15_000) return { status: 502, delay: remaining };
+      if (remaining <= 35_000) return { status: 502, delay: remaining };
       break;
     case '200 OK': {
       if (remaining > 15_000) return;
       const song = track(station, entry.song?.artist, entry.song?.title);
       if (entry.song === null || song) {
-        return { status: 200, delay: remaining, song, missId: entry.missId, captureId: entry.captureId };
+        return { status: 200, delay, validForMs: remaining, song, missId: entry.missId, captureId: entry.captureId };
       }
     }
   }

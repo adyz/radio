@@ -22,7 +22,7 @@ PORT = os.getenv("COJI_TEST_REDIS_PORT")
 def isolated_worker(environment, barrier, release, replies):
     # Each process has its own regional and local caches. Redis is the only
     # way the workers can find out who is sampling or what was recognized.
-    async def identify(station):
+    async def identify(station, audio):
         replies.put("capture")
         if not release.wait(15):
             raise asyncio.TimeoutError
@@ -133,16 +133,46 @@ class RedisIntegration(unittest.TestCase):
     def test_recovery_after_expiry_rejects_a_late_writer(self):
         lease = json.dumps({"owner": "original", "until": time.time() + 26})
         replacement = json.dumps({"owner": "replacement", "until": time.time() + 26})
-        self.assertIsNone(api.reserve(self.client, self.key, lease))
+        self.assertEqual(api.reserve(self.client, self.key, lease, {}, time.time()), (True, {}))
         self.assertTrue(0 < self.client.ttl(self.key) <= api.LEASE_SECONDS)
         self.client.pexpire(self.key, 1)
         time.sleep(0.02)
-        self.assertIsNone(api.reserve(self.client, self.key, replacement))
+        self.assertEqual(api.reserve(self.client, self.key, replacement, {}, time.time()), (True, {}))
         result = {"status": "200 OK", "song": SONG, "until": time.time() + 8}
         self.assertFalse(api.publish_if_owner(self.client, self.key, lease, result))
         self.assertEqual(self.client.get(self.key), replacement)
         self.assertTrue(api.publish_if_owner(self.client, self.key, replacement, result))
-        self.assertTrue(0 < self.client.pttl(self.key) <= 8000)
+        self.assertEqual(json.loads(self.client.get(self.key)), result)
+        self.assertTrue(0 < self.client.ttl(self.key) <= api.HISTORY_SECONDS)
+
+    def test_cold_workers_inherit_pacing_and_cannot_replace_a_newer_result(self):
+        with patch.object(api.time, "time", return_value=1000) as clock, \
+                patch.object(api, "identify", side_effect=[api.RateLimited(), SONG, SONG]) as identify:
+            limited, _ = api.lookup(STATION)
+            clock.return_value += 30
+            api.recent.clear()
+            first, source = api.lookup(STATION)
+            self.assertEqual((source, first["nextAt"], first["until"]), ("miss", 1055, 1045))
+            self.assertEqual((first["floor"], first["accepted"]), (25, 1))
+            clock.return_value = 1050
+            api.recent[STATION] = limited
+            self.assertEqual(api.lookup(STATION), (first, "hit"))
+            self.assertEqual(identify.await_count, 2)
+            clock.return_value = 1055
+            api.recent.clear()
+            second, _ = api.lookup(STATION)
+            self.assertEqual((second["floor"], second["accepted"], second["nextAt"]), (25, 2, 1080))
+            self.assertNotEqual(first["captureId"], second["captureId"])
+
+    def test_warm_worker_renews_history_in_two_commands(self):
+        with patch.object(api.time, "time", return_value=1000) as clock, \
+                patch.object(api, "identify", return_value=SONG):
+            api.lookup(STATION)
+            clock.return_value += 18
+            with patch.object(self.client, "execute_command", wraps=self.client.execute_command) as commands:
+                repeated, source = api.lookup(STATION)
+                self.assertEqual((source, repeated["nextAt"]), ("miss", 1040))
+                self.assertEqual(commands.call_count, 2)
 
     def test_cooldown_is_shared_without_regional_cache(self):
         with patch.object(api, "identify", side_effect=api.RateLimited) as identify:

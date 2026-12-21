@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import unittest
+from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -60,6 +61,42 @@ class Identify(unittest.TestCase):
                 self.assertEqual(request(query=query)[0], 400)
             identify.assert_not_called()
 
+    def test_only_authenticated_well_formed_sample_bodies_are_read(self):
+        body = Mock()
+        with patch.object(api, "lookup") as lookup:
+            for content_type, length, auth, status in [
+                ("audio/mpeg", "48000", None, 403),
+                ("text/plain", "48000", f"Bearer {TEST_SECRET}", 400),
+                ("audio/mpeg", "480001", f"Bearer {TEST_SECRET}", 400),
+                ("audio/mpeg", "48001", f"Bearer {TEST_SECRET}", 400),
+                ("audio/aac", "-1", f"Bearer {TEST_SECRET}", 400),
+                ("audio/aac", "1500", f"Bearer {TEST_SECRET}", 400),
+            ]:
+                self.assertEqual(request(authorization=auth, CONTENT_TYPE=content_type,
+                                         CONTENT_LENGTH=length, **{"wsgi.input": body})[0], status)
+            body.read.assert_not_called()
+            self.assertEqual(request(CONTENT_TYPE="audio/mpeg", CONTENT_LENGTH="48000",
+                                     **{"wsgi.input": BytesIO(b"short")})[0], 400)
+            lookup.assert_not_called()
+
+    def test_buffered_samples_reuse_the_same_lock_and_cache_without_storing_audio(self):
+        frame = bytes.fromhex("ff f9 5c 80 01 81 40") + b"audio"
+        aac = frame[5:] + frame * 3999 + frame[:5]
+        for content_type, data, expected in [
+            ("audio/mpeg", b"M" * 480000, b"M" * 480000),
+            ("audio/aacp", aac, frame * 3999),
+        ]:
+            api.recent.clear()
+            self.shared.clear()
+            with patch.object(api, "sample") as sample, \
+                    patch.object(api.Shazam, "recognize", return_value={"matches": []}) as recognize:
+                for _ in range(2):
+                    self.assertEqual(request(CONTENT_TYPE=content_type, CONTENT_LENGTH=str(len(data)),
+                                             **{"wsgi.input": BytesIO(data)}), (200, None))
+                sample.assert_not_called()
+                recognize.assert_awaited_once_with(expected)
+                self.assertLess(len(json.dumps(self.shared)), 1000)
+
     def test_fixed_stream_and_bounded_mp3_sample(self):
         with patch.object(api.aiohttp, "ClientSession") as session:
             get = session.return_value.__aenter__.return_value.get = MagicMock()
@@ -90,7 +127,7 @@ class Identify(unittest.TestCase):
             api.complete_aac_frames(bytes(100))
 
     def test_lookups_are_isolated_by_station(self):
-        async def identify(station):
+        async def identify(station, audio):
             return {"artist": "Artist", "title": station}
 
         with patch.object(api, "identify", side_effect=identify) as lookup:
@@ -108,7 +145,7 @@ class Identify(unittest.TestCase):
                 self.assertEqual(response.result(), (200, {"title": "Piesa", "artist": "Artist"}))
             sample.assert_awaited_once_with("radio-pro-b-romania")
             recognize.assert_awaited_once_with(b"mp3")
-            with patch.object(api.time, "time", return_value=api.time.time() + 15):
+            with patch.object(api.time, "time", return_value=api.time.time() + api.INTERVAL):
                 self.assertEqual(request()[0], 200)
             self.assertEqual(recognize.await_count, 2)
 
@@ -176,7 +213,7 @@ class Identify(unittest.TestCase):
         new = {**song, "title": "A doua"}
         now = 1000
 
-        async def sample(station):
+        async def sample(station, audio):
             nonlocal now
             now += 10
             return next(results)
@@ -186,7 +223,7 @@ class Identify(unittest.TestCase):
         seen = set()
         with patch.object(api.time, "time", side_effect=lambda: now), \
                 patch.object(api, "identify", side_effect=sample) as identify:
-            for index, cadence in enumerate([15, 20, 15, 15, 20, 15], start=1):
+            for index, cadence in enumerate([18, 22, 18, 18, 22, 18], start=1):
                 start = now
                 first, replay = {}, {}
                 status, result = request(headers=first)
@@ -206,15 +243,88 @@ class Identify(unittest.TestCase):
     def test_adaptive_cadence_bounds_freshness_and_forgets_a_long_gap(self):
         song = {"artist": "Artist", "title": "Piesa"}
         previous = {"status": "200 OK", "song": song, "until": 100}
-        self.assertEqual(api.next_lookup(previous, song, 100, 101), 116)
-        self.assertEqual(api.next_lookup(previous, song, 100, 122), 124)
-        self.assertEqual(api.next_lookup(previous, song, 150, 160), 165)
+        fast = api.completed_capture(previous, song, "id", 100, 101)
+        self.assertEqual((fast["until"], fast["nextAt"]), (116, 122))
+        self.assertEqual(api.completed_capture(previous, song, "id", 100, 122)["nextAt"], 124)
+        self.assertEqual(api.completed_capture(previous, song, "id", 150, 160)["nextAt"], 168)
+
+    def test_expired_result_cannot_be_replayed_or_start_a_capture_early(self):
+        for song in ({"artist": "Artist", "title": "Track"}, None):
+            api.recent.clear()
+            self.shared.clear()
+            with patch.object(api.time, "time", return_value=1000) as clock, \
+                    patch.object(api, "identify", return_value=song) as identify:
+                first, late, expired = {}, {}, {}
+                self.assertEqual(request(headers=first), (200, song))
+                self.assertEqual(first["X-Recognition-Valid-For-Ms"], "15000")
+                clock.return_value += 14
+                self.assertEqual(request(headers=late), (200, song))
+                self.assertEqual(late["X-Recognition-Valid-For-Ms"], "1000")
+                self.assertEqual(late["Retry-After"], "4")
+                api.recent.clear()
+                clock.return_value += 1
+                self.assertEqual(request(headers=expired), (202, None))
+                self.assertEqual(expired["Retry-After"], "3")
+                for key in ("X-Recognition-Id", "X-Recognition-Miss", "X-Recognition-Valid-For-Ms"):
+                    self.assertNotIn(key, expired)
+                identify.assert_awaited_once()
+                clock.return_value += 3
+                self.assertEqual(request(), (200, song))
+                self.assertEqual(identify.await_count, 2)
+
+    def test_rate_limit_floor_recovers_only_on_ten_new_accepted_samples(self):
+        station = "radio-pro-b-romania"
+        with patch.object(api.time, "time", return_value=1000) as clock, \
+                patch.object(api, "identify") as identify, patch.object(api.time, "sleep"):
+            def capture(reply, status, seconds):
+                identify.side_effect = [reply]
+                headers = {}
+                self.assertEqual(request(headers=headers)[0], status)
+                self.assertEqual(headers["Retry-After"], str(seconds))
+                api.recent.clear()
+                self.assertEqual(request()[0], status)
+                clock.return_value += seconds
+
+            capture(api.RateLimited(), 429, 30)
+            capture(None, 200, 25)
+            # One success resets the consecutive 429 delay, not the floor.
+            capture(api.RateLimited(), 429, 30)
+            capture(None, 200, 30)
+            capture(api.RateLimited(), 429, 30)
+            capture(api.RateLimited(), 429, 60)
+            self.assertEqual(self.shared[station]["floor"], 35)
+            for i in range(1, 41):
+                # Alternate songs and misses so a change always uses the base interval.
+                reply = {"artist": "Artist", "title": str(i)} if i % 2 else None
+                capture(reply, 200, [35, 30, 25, 20, 18][i // 10])
+            self.assertNotIn("floor", self.shared[station])
+            self.assertEqual(identify.await_count, 46)
 
     def test_concurrent_claim_does_not_start_a_second_recognition(self):
         other = {"owner": "other", "status": "202 Accepted", "until": api.time.time() + 25}
         with patch.object(api.cache, "get", side_effect=[None, other]), patch.object(api, "identify") as identify:
             self.assertEqual(request(), (202, None))
             identify.assert_not_called()
+
+    def test_stream_error_does_not_advance_recovery_and_idle_history_expires(self):
+        station = "radio-pro-b-romania"
+        with patch.object(api.time, "time", return_value=1000) as clock, patch.object(api.time, "sleep"), \
+                patch.object(api, "identify", side_effect=[api.RateLimited(), None, TimeoutError(), None, None]):
+            self.assertEqual(request()[0], 429)
+            clock.return_value += 30
+            self.assertEqual(request()[0], 200)
+            clock.return_value += 25
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(request()[0], 502)
+            clock.return_value += 25
+            self.assertEqual(request()[0], 200)
+            self.assertEqual(self.shared[station]["accepted"], 2)
+            self.shared.clear()
+            clock.return_value += 300
+            headers = {}
+            self.assertEqual(request(headers=headers)[0], 200)
+            self.assertEqual(headers["Retry-After"], "18")
+            self.assertNotIn("floor", self.shared[station])
 
     def test_rate_limits_back_off_across_workers_without_immediate_retries(self):
         async def limited(client, *args, **kwargs):

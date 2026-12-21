@@ -28,6 +28,9 @@ class Fingerprint:
         pass
 
     async def recognize_bytes(self, value, options):
+        if value == b"Z" * 48000:
+            print("buffer verified", flush=True)
+            return "radio-pro-b-romania"
         return value.decode()
 
 
@@ -43,6 +46,7 @@ if __name__ == "__main__":
     identify.shared_redis = lambda: None
     identify.cache = Mock(get=records.get, set=lambda key, value, options: records.update({key: value}))
     identify.INTERVAL = int(sys.argv[1])
+    identify.REPEAT_INTERVAL = identify.INTERVAL
     identify.sample = sample
     identify.Shazam.send_recognize_request_v2 = shazam
     with patch("shazamio.api.Recognizer", Fingerprint), \

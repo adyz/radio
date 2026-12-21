@@ -43,6 +43,82 @@ it('keeps the SSE connection alive and ends before the Vercel timeout', async ()
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('uses the ICY connection during the grace period and sends only the latest audio after it fills', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('VERCEL', '');
+  const station = 'radio-pro-b-romania';
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const samples: Uint8Array[] = [];
+  const fetch = vi.fn(async (url: string, options: RequestInit) => {
+    if (new URL(url).pathname === '/api/identify') {
+      expect(new Headers(options.headers).get('content-type')).toBe('audio/mpeg');
+      samples.push(options.body as Uint8Array);
+      return Response.json({ artist: 'Artist', title: 'Track' }, { headers: { 'Retry-After': '18' } });
+    }
+    return new Response(new ReadableStream({ start(c) { stream = c; } }), {
+      headers: { 'icy-metaint': '16000', 'icy-br': '32', 'Content-Type': 'audio/mpeg' },
+    });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const first = open(undefined, station);
+  const second = open(undefined, station);
+  const send = async (value: number) => {
+    stream.enqueue(Buffer.concat([Buffer.alloc(16000, value), Buffer.of(0)]));
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await send(1);
+  await vi.advanceTimersByTimeAsync(2500);
+  await send(2);
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(samples).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(400);
+  await send(3);
+  expect(samples).toHaveLength(1);
+  const window = (n: number) => Buffer.concat([n, n + 1, n + 2].map(i => Buffer.alloc(16000, i)));
+  expect(Buffer.from(samples[0]).equals(window(1))).toBe(true);
+  for (let i = 4; i <= 12; i++) {
+    await vi.advanceTimersByTimeAsync(1900);
+    await send(i);
+  }
+  await vi.advanceTimersByTimeAsync(900);
+  expect(samples).toHaveLength(2);
+  expect(Buffer.from(samples[1]).equals(window(10))).toBe(true);
+  expect(Buffer.from(samples[0]).equals(window(1))).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  for (const listener of [first, second]) {
+    listener.response.emit('close');
+    await listener.done;
+  }
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(['skip', 'leave while filling', 'title while filling'])('cancels a buffered lookup on %s', async mode => {
+  vi.useFakeTimers();
+  vi.stubEnv('VERCEL', '');
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const fetch = vi.fn(async () => new Response(new ReadableStream({ start(c) { stream = c; } }), {
+    headers: { 'icy-metaint': '16000', 'icy-br': '32', 'Content-Type': 'audio/mpeg' },
+  }));
+  vi.stubGlobal('fetch', fetch);
+  const sub = open(undefined, 'radio-pro-b-romania');
+  await vi.advanceTimersByTimeAsync(2500);
+  stream.enqueue(Buffer.concat([Buffer.alloc(16000), Buffer.of(0)]));
+  if (mode !== 'skip') await vi.advanceTimersByTimeAsync(2600);
+  if (mode === 'title while filling') {
+    const meta = Buffer.alloc(32);
+    meta.write("StreamTitle='Artist - Piesa';");
+    stream.enqueue(Buffer.concat([Buffer.alloc(16000), Buffer.of(2), meta]));
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(sub.response.write).toHaveBeenCalledWith(expect.stringContaining('"title":"Piesa"'));
+  }
+  sub.response.emit('close');
+  await sub.done;
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('keeps reversed Python responses on their own SSE streams and reuses an in-flight lookup on reconnect', async () => {
   vi.useFakeTimers();
   vi.stubEnv('VERCEL', '');

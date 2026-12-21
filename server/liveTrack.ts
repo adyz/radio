@@ -3,6 +3,7 @@ import { waitUntil } from '@vercel/functions';
 import { track, type RadioTrack, type Station } from '../src/js/radioTrack.js';
 import { subscribe } from './nowPlaying.js';
 import { readRecognition } from './recognitionCache.js';
+import { StreamAudio, type AudioSample } from './streamAudio.js';
 
 // Identifies this in-memory channel registry across concurrent SSE requests.
 const instance = randomUUID().slice(0, 8);
@@ -15,7 +16,7 @@ const followerDelay = 1200;
 type RecognitionMiss = { source: 'shazam'; matched: false; missId: string };
 type LiveTrack = (RadioTrack & { source?: 'shazam'; validForMs?: number; captureId?: string }) | RecognitionMiss;
 type Listener = (song: LiveTrack | null) => void;
-type Identify = (station: Station, signal: AbortSignal) => Promise<Response>;
+type Identify = (station: Station, signal: AbortSignal, sample?: AudioSample) => Promise<Response>;
 
 // Only call the project's own Python route. An incoming Host header can
 // select a known deployment alias, never supply a destination.
@@ -34,10 +35,12 @@ export function recognizer(host?: string, cookies?: string): Identify | undefine
     const auth = cookies?.split(/;\s*/).find(cookie => cookie.startsWith('_vercel_jwt='));
     if (auth) headers.set('Cookie', auth);
   }
-  return async (station, signal) => {
+  return async (station, signal, sample) => {
     if (!base) throw new Error('Missing deployment URL');
+    const requestHeaders = new Headers(headers);
+    if (sample) requestHeaders.set('Content-Type', sample.type);
     return fetch(base + '/api/identify?station=' + encodeURIComponent(station.id), {
-      method: 'POST', headers, redirect: 'error',
+      method: 'POST', headers: requestHeaders, body: sample?.bytes, redirect: 'error',
       signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     });
   };
@@ -48,6 +51,7 @@ class LiveChannel {
   // station channel. The worker making captures keeps its normal cadence.
   private stagger = process.env.VERCEL ? Math.floor(Math.random() * 800) : 0;
   private listeners = new Map<Listener, Identify>();
+  private audio = new StreamAudio();
   private stopRadio!: () => void;
   private recognition?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
@@ -69,7 +73,7 @@ class LiveChannel {
         this.startRecognition();
       }
       this.publish(song);
-    });
+    }, this.audio);
     // The source may be silent or still connecting.
     if (!this.latest) this.startRecognition();
   }
@@ -140,7 +144,7 @@ class LiveChannel {
     if (cached) {
       this.reusable = true;
       this.logRecognition('cache=hit', cached.status, cached.song);
-      this.publishRecognition(cached.song, cached.delay, cached.missId, cached.captureId);
+      this.publishRecognition(cached.song, cached.validForMs ?? cached.delay, cached.missId, cached.captureId);
       const offset = cached.status === 202 ? 0 : followerDelay + this.stagger;
       if (!signal.aborted) this.schedule(signal, cached.delay + offset);
       return;
@@ -150,31 +154,36 @@ class LiveChannel {
     // might have started a capture while we waited for broadcaster metadata.
     const remaining = this.lookupAfter - Date.now();
     if (remaining > 0) return this.schedule(signal, remaining);
+    const sample = await this.audio.sample(signal);
+    if (signal.aborted) return;
     const identify = this.listeners.values().next().value;
     if (!identify) return;
     this.reusable = true;
-    const pending = this.capture(identify, signal);
+    const pending = this.capture(identify, signal, sample);
     // Let this one fetch settle even when Vercel closes the originating SSE.
     if (process.env.VERCEL) waitUntil(pending);
     await pending;
   }
 
-  private async capture(identify: Identify, signal: AbortSignal) {
+  private async capture(identify: Identify, signal: AbortSignal, sample?: AudioSample) {
     this.log('python=start');
     const started = Date.now();
     let song: RadioTrack | null | undefined;
     let missId: string | undefined;
     let captureId: string | undefined;
     let retryAfter = 0;
+    let validForMs = interval;
     let offset = 0;
     try {
-      const response = await identify(this.station, signal);
+      const response = await identify(this.station, signal, sample);
       const cache = response.headers.get('X-Recognition-Cache') || 'unknown';
       // A cold-start race can also produce a follower inside Python.
       if (cache === 'hit' && response.status !== 202) offset = followerDelay + this.stagger;
       retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       if (response.status === 429 && !retryAfter) retryAfter = 30_000;
       if (response.status === 200) {
+        const ttl = response.headers.get('X-Recognition-Valid-For-Ms');
+        if (ttl !== null) validForMs = Math.min(interval, Number(ttl));
         captureId = response.headers.get('X-Recognition-Id') ?? undefined;
         missId = response.headers.get('X-Recognition-Miss') ?? undefined;
         const data = await response.json();
@@ -189,7 +198,7 @@ class LiveChannel {
     if (signal.aborted) return;
     const delay = Math.max(1000, retryAfter || interval - (Date.now() - started));
     // Reconfirmations renew the display timeout even for identical text.
-    this.publishRecognition(song, Math.min(interval, delay), missId, captureId);
+    if (validForMs > 0) this.publishRecognition(song, Math.min(validForMs, delay), missId, captureId);
     if (!signal.aborted) this.schedule(signal, delay + offset);
   }
 

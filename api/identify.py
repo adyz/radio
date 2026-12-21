@@ -32,6 +32,7 @@ streams["fip-radio-france"] = "https://icecast.radiofrance.fr/fip-midfi.mp3?id=o
 # These encoders omit icy-br. Values in kbit/s.
 bitrates = {"national-fm": 32, "digi-fm": 128, "profm": 128, "dance-fm": 128}
 SECONDS = 12  # ShazamIO's default recognition window.
+AUDIO_TYPES = {"audio/mpeg", "audio/aac", "audio/aacp"}
 
 
 def complete_aac_frames(audio):
@@ -60,16 +61,41 @@ async def sample(station):
     async with aiohttp.ClientSession(auto_decompress=False) as session:
         async with session.get(streams[station], allow_redirects=False, ssl=tls) as stream:
             bitrate = int(stream.headers.get("icy-br", bitrates.get(station, 0)))
-            if (stream.status != 200 or stream.content_type not in {"audio/mpeg", "audio/aac", "audio/aacp"}
+            if (stream.status != 200 or stream.content_type not in AUDIO_TYPES
                     or not 32 <= bitrate <= 320):
                 raise ValueError("Invalid radio stream")
             audio = await stream.content.readexactly(SECONDS * bitrate * 125)
             return audio if stream.content_type == "audio/mpeg" else complete_aac_frames(audio)
 
 
-async def identify(station):
+def buffered_sample(environ):
+    # Called only for an authenticated request and a station in the catalog.
+    # A bodyless POST keeps the direct sampler for feeds and unsupported streams.
+    length = environ.get("CONTENT_LENGTH") or "0"
+    if length == "0":
+        return None
+    content_type = environ.get("CONTENT_TYPE")
+    if content_type not in AUDIO_TYPES or not re.fullmatch(r"[0-9]{1,6}", length):
+        raise ValueError("Invalid sample headers")
+    bitrate, remainder = divmod(int(length), SECONDS * 125)
+    if remainder or not 32 <= bitrate <= 320:
+        raise ValueError("Invalid sample size")
+    audio = environ["wsgi.input"].read(int(length))
+    if len(audio) != int(length):
+        raise ValueError("Incomplete sample")
+    if content_type == "audio/mpeg":
+        return audio
+    try:
+        return complete_aac_frames(audio)
+    except ValueError:
+        # A mislabelled or interrupted AAC stream can still work directly.
+        return None
+
+
+async def identify(station, audio=None):
     async with asyncio.timeout(23):
-        audio = await sample(station)
+        if audio is None:
+            audio = await sample(station)
         # The default client retries some errors up to 20 times, including 429.
         async with HTTPClient(ExponentialRetry(attempts=1)) as client:
             print(f"radio station={station} shazam=start", flush=True)
@@ -90,8 +116,12 @@ async def identify(station):
 locks = {station: threading.Lock() for station in streams}
 cache = get_cache(namespace="recognition-v1")
 recent = {}  # One record per station, also used if the regional cache is unavailable.
-INTERVAL = 15
-REPEAT_INTERVAL = 20
+INTERVAL = 18
+REPEAT_INTERVAL = 22
+REPLAY_SECONDS = 15
+ERROR_RETRY = 15
+RECOVERY_SUCCESSES = 10
+HISTORY_SECONDS = 300
 PENDING_POLL = 2
 LEASE_SECONDS = 30  # Longer than the 23s capture, bounded by the function timeout.
 
@@ -114,53 +144,75 @@ def redis_key(station):
     return f"coji:recognition:v1:{environment}:{station}"
 
 
-def reserve(client, key, pending):
-    # NX + GET is one atomic command. None means this worker created the
-    # lease. Otherwise the value is another lease or a completed capture.
+def deadline(entry):
+    # A previous match can become too old to replay before we may sample again.
+    return entry.get("nextAt", entry.get("until", 0))
+
+
+def reserve(client, key, pending, previous, started):
+    # Reuse the exact previous record as a compare-and-set token on warm
+    # workers. The usual cycle still needs just one claim and one publish.
+    if previous and "owner" not in previous and deadline(previous) <= started:
+        if client.execute_command("SET", key, pending, "IFEQ", json.dumps(previous, sort_keys=True),
+                                  "EX", LEASE_SECONDS):
+            return True, previous
+
+    # A cold worker (or a race) must read the authoritative history. Only
+    # replace an expired result if it hasn't changed since SET NX GET.
     existing = client.set(key, pending, nx=True, get=True, ex=LEASE_SECONDS)
     if existing is None:
-        return
+        return True, {}
     entry = json.loads(existing)
-    if entry["until"] <= time.time():
-        # A key may live a little longer than the application deadline.
-        return {"status": "202 Accepted", "until": time.time() + PENDING_POLL}
-    return entry
+    if deadline(entry) > started:
+        return False, entry
+    if "owner" not in entry and client.execute_command("SET", key, pending, "IFEQ", existing,
+                                                      "EX", LEASE_SECONDS):
+        return True, entry
+    return False, {"status": "202 Accepted", "until": time.time() + PENDING_POLL}
 
 
 def publish_if_owner(client, key, pending, result):
     # Replace the lease directly. There is no gap between unlocking and
     # publishing, and a late worker cannot overwrite its successor.
-    remaining = max(1, ceil((result["until"] - time.time()) * 1000))
-    return client.execute_command("SET", key, json.dumps(result), "IFEQ", pending, "PX", remaining)
+    return client.execute_command("SET", key, json.dumps(result, sort_keys=True), "IFEQ", pending,
+                                  "EX", HISTORY_SECONDS)
 
 
 def redis_unavailable(station, error):
     # A configured coordinator must never silently become a local-only lock.
     logging.warning("Redis unavailable for %s (%s)", station, type(error).__name__)
-    result = {"status": "503 Service Unavailable", "until": time.time() + INTERVAL}
+    result = {"status": "503 Service Unavailable", "until": time.time() + ERROR_RETRY}
     recent[station] = result
     return result, "unavailable"
 
 
-def next_lookup(previous, song, started, finished):
-    # Slow down only after two consecutive captures of the same song (or
-    # two misses). A station coming back after a long gap starts fresh.
+def completed_capture(previous, song, owner, started, finished):
+    # Count actual accepted requests, including misses, never cache hits.
+    floor = previous.get("floor", 0)
+    accepted = previous.get("accepted", 0) + 1
+    if accepted >= RECOVERY_SUCCESSES:
+        floor = floor - 5 if floor > 20 else 0
+        accepted = 0
     repeated = (previous.get("status") == "200 OK" and previous.get("song") == song
-                and previous["until"] >= started - INTERVAL)
-    cadence = REPEAT_INTERVAL if repeated else INTERVAL
-    # Always leave a follower one poll to see the result. Even on a fast
-    # stream, a recognition must never be replayed for more than 15 seconds.
-    return max(finished + PENDING_POLL, min(started + cadence, finished + INTERVAL))
+                and deadline(previous) >= started - REPLAY_SECONDS)
+    cadence = max(floor, REPEAT_INTERVAL if repeated else INTERVAL)
+    next_at = max(finished + PENDING_POLL, started + cadence)
+    result = {"status": "200 OK", "song": song, "nextAt": next_at,
+              "until": min(next_at, finished + REPLAY_SECONDS)}
+    result["missId" if song is None else "captureId"] = owner
+    if floor:
+        result.update(floor=floor, accepted=accepted)
+    return result
 
 
-def lookup(station):
+def lookup(station, audio=None):
     with locks[station]:
         local = recent.get(station, {})
-        if local.get("until", 0) > time.time():
+        if deadline(local) > time.time():
             return local, "hit"
         previous = cache.get(station) or local
         started = time.time()
-        if previous.get("until", 0) > started:
+        if deadline(previous) > started:
             return previous, "hit"
 
         owner = uuid4().hex
@@ -169,14 +221,15 @@ def lookup(station):
             client = shared_redis()
             if client is not None:
                 key, lease = redis_key(station), json.dumps(pending)
-                existing = reserve(client, key, lease)
-                if existing is not None:
+                claimed, existing = reserve(client, key, lease, previous, started)
+                if not claimed:
                     print(f"radio station={station} redis=hit status={existing['status'][:3]}", flush=True)
                     # The owner updates its regional marker. A follower must
                     # not replace a just-published result with a stale 202.
                     if existing["status"] != "202 Accepted":
                         recent[station] = existing
                     return existing, "hit"
+                previous = existing
         except (RedisError, ValueError, TypeError, KeyError, OSError) as error:
             return redis_unavailable(station, error)
 
@@ -185,21 +238,29 @@ def lookup(station):
             # Best effort only for installations without a Redis server.
             time.sleep(0.1)
             current = cache.get(station)
-            if current and current.get("owner") != owner and current["until"] > started:
+            if current and current.get("owner") != owner and deadline(current) > started:
                 return current, "hit"
 
+        # A long-lived process may still hold a record after both caches evict it.
+        if started - previous.get("recordedAt", deadline(previous)) >= HISTORY_SECONDS:
+            previous = {}
         try:
-            song = asyncio.run(identify(station))
-            result = {"status": "200 OK", "song": song, "until": next_lookup(previous, song, started, time.time())}
-            # Replays of the same capture count only once in the browser.
-            result["missId" if song is None else "captureId"] = owner
+            print(f"radio station={station} sample={'buffer' if audio is not None else 'direct'}", flush=True)
+            song = asyncio.run(identify(station, audio))
+            result = completed_capture(previous, song, owner, started, time.time())
         except RateLimited:
             cooldown = min(120, previous.get("cooldown", 15) * 2)
-            result = {"status": "429 Too Many Requests", "cooldown": cooldown, "until": time.time() + cooldown}
+            floor = min(35, max(25, previous.get("floor", 0) + 5))
+            result = {"status": "429 Too Many Requests", "cooldown": cooldown,
+                      "floor": floor, "until": time.time() + cooldown}
         except Exception as error:
             logging.warning("Identification failed for %s (%s)", station, type(error).__name__)
-            result = {"status": "502 Bad Gateway", "until": time.time() + INTERVAL}
+            result = {"status": "502 Bad Gateway", "until": time.time() + max(ERROR_RETRY, previous.get("floor", 0))}
+            for field in ("floor", "accepted", "cooldown"):
+                if field in previous:
+                    result[field] = previous[field]
 
+        result["recordedAt"] = time.time()
         if client is not None:
             try:
                 if not publish_if_owner(client, key, lease, result):
@@ -208,13 +269,11 @@ def lookup(station):
                 return redis_unavailable(station, error)
             print(f"radio station={station} redis=published", flush=True)
 
-        # A later worker needs the previous outcome to adjust the cadence.
-        # Only 'until' determines whether the result can still be served.
-        ttl = 300 if "cooldown" in result else max(1, ceil(result["until"] - time.time()))
-        if result["status"] == "200 OK":
-            ttl += INTERVAL
+        print(f"radio station={station} status={result['status'][:3]} "
+              f"next_in={ceil(deadline(result) - time.time())} floor={result.get('floor', 0)} "
+              f"accepted={result.get('accepted', 0)}", flush=True)
         recent[station] = result
-        cache.set(station, result, {"ttl": ttl})
+        cache.set(station, result, {"ttl": HISTORY_SECONDS})
         return result, "miss"
 
 
@@ -243,14 +302,26 @@ def app(environ, start_response):
     elif (station := requested_station(environ)) is None:
         status = "400 Bad Request"
     else:
-        result, source = lookup(station)
+        try:
+            audio = buffered_sample(environ)
+        except (ValueError, OSError):
+            start_response("400 Bad Request", headers)
+            return [b"null"]
+        result, source = lookup(station, audio)
         status, song = result["status"], result.get("song")
-        delay = PENDING_POLL if "owner" in result else max(1, ceil(result["until"] - time.time()))
+        now = time.time()
+        delay = PENDING_POLL if "owner" in result else max(1, ceil(deadline(result) - now))
         headers.extend([("Retry-After", str(delay)), ("X-Recognition-Cache", source)])
-        if song and "captureId" in result:
-            headers.append(("X-Recognition-Id", result["captureId"]))
-        if "missId" in result:
-            headers.append(("X-Recognition-Miss", result["missId"]))
+        if status == "200 OK":
+            remaining = int((result["until"] - now) * 1000)
+            if remaining <= 0:
+                status, song = "202 Accepted", None
+            else:
+                headers.append(("X-Recognition-Valid-For-Ms", str(remaining)))
+                if song and "captureId" in result:
+                    headers.append(("X-Recognition-Id", result["captureId"]))
+                if "missId" in result:
+                    headers.append(("X-Recognition-Miss", result["missId"]))
     start_response(status, headers)
     return [json.dumps(song).encode()]
 
